@@ -320,17 +320,17 @@ body,
   border-color: var(--border);
 }
 
-.editor-textarea {
+.cm-editor-host {
   flex: 1;
-  width: 100%;
-  border: none;
-  resize: none;
-  padding: 18px;
-  font-size: 14px;
-  line-height: 1.85;
-  outline: none;
-  background: var(--surface);
-  color: var(--text);
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cm-editor-host .cm-editor {
+  height: 100%;
+  flex: 1;
 }
 
 /* Live Book Preview Pane */
