@@ -75,7 +75,7 @@ export async function postProcessDocxBlob(
   options: PostProcessOptions
 ): Promise<Blob> {
   const { style, uploadedFonts, referenceTemplate } = options;
-  const zip = await JSZip.loadAsync(docxBlob);
+  const zip = await JSZip.loadAsync(await docxBlob.arrayBuffer());
 
   // 1. Update word/settings.xml for mirrorMargins & embedTrueTypeFonts
   const settingsFile = zip.file('word/settings.xml');
