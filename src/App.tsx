@@ -41,6 +41,7 @@ import { deleteMediaAsset, listMediaAssets, uploadMediaFile } from './services/m
 import { createDefaultProject } from './data/defaultProject';
 import { runPreflightChecks } from './engine/preflight';
 import { compileProjectToDocx } from './engine/docxCompiler';
+import { importDocxToMarkdown } from './engine/docxImporter';
 import {
   applyReferenceDocxToStyle,
   type DocxStyleInspectionReport,
@@ -51,6 +52,7 @@ import { parseFrontmatter } from './engine/mathAndFrontmatter';
 import { BUILTIN_PRESETS } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
+import { DocumentOutline, type OutlineItem } from './components/DocumentOutline';
 import { BookPreview } from './components/BookPreview';
 import { InspectorSidebar } from './components/InspectorSidebar';
 
@@ -70,6 +72,7 @@ export const App: React.FC = () => {
   const [project, setProject] = useState<BookProject>(() => createDefaultProject());
   const [includeToc, setIncludeToc] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showOutline, setShowOutline] = useState(false);
   const [uploadedFonts, setUploadedFonts] = useState<FontAsset[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
@@ -175,6 +178,17 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleJumpToOutlineItem = (item: OutlineItem) => {
+    editorRef.current?.scrollToLine(item.lineNumber);
+    if (item.previewHeadingIndex >= 0) {
+      const headings = document.querySelectorAll('.preview-content h1, .preview-content h2, .preview-content h3, .preview-content h4');
+      const target = headings[item.previewHeadingIndex];
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  };
+
   const handleCreateNewProject = async () => {
     const base = createDefaultProject();
     const fresh: BookProject = {
@@ -224,6 +238,27 @@ export const App: React.FC = () => {
       },
     }));
     setStatusMsg(`فایل «${fileName}» با موفقیت وارد شد.`);
+  };
+
+  const handleImportDocx = async (file: File) => {
+    try {
+      setStatusMsg('در حال تبدیل متن فایل Word به Markdown...');
+      const { markdown, stats } = await importDocxToMarkdown(file);
+      const cleanName = file.name.replace(/\.docx$/i, '');
+      setProject((p) => ({
+        ...p,
+        name: cleanName,
+        markdown,
+        cover: { ...p.cover, title: cleanName },
+      }));
+      setStatusMsg(
+        `فایل «${file.name}» وارد شد (${stats.headings} تیتر، ${stats.paragraphs} پاراگراف، ${stats.tables} جدول، ${stats.footnotes} پانوشت).`
+      );
+    } catch (err) {
+      console.error(err);
+      alert(err instanceof Error ? err.message : 'خطا در تبدیل فایل Word به Markdown.');
+      setStatusMsg('خطا در خواندن فایل Word (.docx).');
+    }
   };
 
   const handleExportDocx = async () => {
@@ -610,27 +645,39 @@ export const App: React.FC = () => {
 
         <section className="editor-pane">
           <EditorToolbar
+            showOutline={showOutline}
+            onToggleOutline={() => setShowOutline((v) => !v)}
             onInsertSnippet={insertSnippetAtCursor}
             onImportMarkdown={handleImportMarkdown}
+            onImportDocx={handleImportDocx}
             onQuickUploadImage={async (file) => {
               const asset = await uploadMediaFile(file);
               setMediaAssets(await listMediaAssets());
               insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
             }}
           />
-          <MarkdownEditor
-            ref={editorRef}
-            value={project.markdown}
-            direction={project.style.direction}
-            fontFamily={project.style.fonts.body}
-            onChange={(next) => setProject((p) => ({ ...p, markdown: next }))}
-            onDropImage={async (file) => {
-              const asset = await uploadMediaFile(file);
-              setMediaAssets(await listMediaAssets());
-              insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
-              setStatusMsg(`تصویر «${asset.fileName}» ذخیره و درج شد.`);
-            }}
-          />
+          <div className="editor-body">
+            {showOutline && (
+              <DocumentOutline
+                markdown={project.markdown}
+                onJumpToItem={handleJumpToOutlineItem}
+                onClose={() => setShowOutline(false)}
+              />
+            )}
+            <MarkdownEditor
+              ref={editorRef}
+              value={project.markdown}
+              direction={project.style.direction}
+              fontFamily={project.style.fonts.body}
+              onChange={(next) => setProject((p) => ({ ...p, markdown: next }))}
+              onDropImage={async (file) => {
+                const asset = await uploadMediaFile(file);
+                setMediaAssets(await listMediaAssets());
+                insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
+                setStatusMsg(`تصویر «${asset.fileName}» ذخیره و درج شد.`);
+              }}
+            />
+          </div>
         </section>
 
         <BookPreview project={project} mediaAssets={mediaAssets} />

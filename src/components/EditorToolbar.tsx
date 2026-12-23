@@ -4,6 +4,7 @@ import {
   BookMarked,
   Bookmark,
   Code,
+  FileText,
   FileUp,
   Heading1,
   Heading2,
@@ -11,6 +12,7 @@ import {
   ImagePlus,
   Italic,
   Lightbulb,
+  ListTree,
   Quote,
   SeparatorHorizontal,
   Sigma,
@@ -20,21 +22,38 @@ import {
 } from 'lucide-react';
 
 interface EditorToolbarProps {
+  showOutline: boolean;
+  onToggleOutline: () => void;
   onInsertSnippet: (before: string, after?: string, placeholder?: string) => void;
   onImportMarkdown: (content: string, fileName: string) => void;
+  onImportDocx: (file: File) => void;
   onQuickUploadImage: (file: File) => void;
 }
 
 export const EditorToolbar: React.FC<EditorToolbarProps> = ({
+  showOutline,
+  onToggleOutline,
   onInsertSnippet,
   onImportMarkdown,
+  onImportDocx,
   onQuickUploadImage,
 }) => {
   const mdInputRef = useRef<HTMLInputElement>(null);
+  const docxInputRef = useRef<HTMLInputElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
 
   return (
     <div className="editor-toolbar">
+      <button
+        type="button"
+        className={`tool-btn ${showOutline ? 'active' : ''}`}
+        title="نمایش / مخفی کردن فهرست فصل‌ها و تیترها (Outline)"
+        onClick={onToggleOutline}
+      >
+        <ListTree size={15} />
+        <span>فهرست فصل‌ها</span>
+      </button>
+
       <button
         type="button"
         className="tool-btn"
@@ -118,7 +137,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
         className="tool-btn"
         title="درج پانوشت پایین صفحه (پشتیبانی از چند پاراگراف)"
         onClick={() =>
-          onInsertSnippet('[^fn1]', '\n\n[^fn1]: متن پانوشت پایین صفحه\n    ادامه پاراگراف یا توضیحات تکمیلی')
+          onInsertSnippet(
+            '[^fn1]',
+            '\n\n[^fn1]: متن پانوشت پایین صفحه\n    ادامه پاراگراف یا توضیحات تکمیلی'
+          )
         }
       >
         <StickyNote size={15} />
@@ -208,7 +230,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       <button
         type="button"
         className="tool-btn"
-        title="وارد کردن فایل .md"
+        title="وارد کردن فایل Markdown (.md)"
         onClick={() => mdInputRef.current?.click()}
       >
         <FileUp size={15} />
@@ -225,6 +247,27 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             const text = await file.text();
             onImportMarkdown(text, file.name);
           }
+          e.target.value = '';
+        }}
+      />
+
+      <button
+        type="button"
+        className="tool-btn"
+        title="تبدیل مستقیم متن فایل Word (.docx) به Markdown داخل ویرایشگر"
+        onClick={() => docxInputRef.current?.click()}
+      >
+        <FileText size={15} />
+        <span>ورود Word</span>
+      </button>
+      <input
+        ref={docxInputRef}
+        type="file"
+        accept=".docx"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) onImportDocx(file);
           e.target.value = '';
         }}
       />
