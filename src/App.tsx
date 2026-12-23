@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, BookOpen, Download, FolderInput, Plus, Trash2 } from 'lucide-react';
-import type { BookProject, BookStyleConfig, FontAsset, TypographyPreset } from './types/book';
+import type {
+  BookProject,
+  BookStyleConfig,
+  FontAsset,
+  FrontMatterConfig,
+  TypographyPreset,
+} from './types/book';
 import {
+  deleteCustomPreset,
   deleteProject,
   deleteReferenceTemplate,
   getReferenceTemplate,
@@ -27,6 +34,7 @@ import { exportProjectZip, importProjectZip } from './services/projectArchive';
 import { parseFrontmatter } from './engine/mathAndFrontmatter';
 import { BUILTIN_PRESETS } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
+import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
 import { BookPreview } from './components/BookPreview';
 import { InspectorSidebar } from './components/InspectorSidebar';
 
@@ -52,7 +60,7 @@ export const App: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
-  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<MarkdownEditorHandle>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -80,7 +88,6 @@ export const App: React.FC = () => {
     })();
   }, []);
 
-  // Debounced autosave to IndexedDB
   useEffect(() => {
     const timer = setTimeout(() => {
       saveProject(project)
@@ -103,22 +110,11 @@ export const App: React.FC = () => {
   );
 
   const insertSnippetAtCursor = (before: string, after = '', placeholder = '') => {
-    const el = editorRef.current;
-    if (!el) {
+    if (editorRef.current) {
+      editorRef.current.insertSnippet(before, after, placeholder);
+    } else {
       setProject((p) => ({ ...p, markdown: p.markdown + before + placeholder + after }));
-      return;
     }
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = project.markdown.slice(start, end) || placeholder;
-    const updated =
-      project.markdown.slice(0, start) + before + selected + after + project.markdown.slice(end);
-    setProject((p) => ({ ...p, markdown: updated }));
-    requestAnimationFrame(() => {
-      el.focus();
-      const cursorPos = start + before.length + selected.length;
-      el.setSelectionRange(cursorPos, cursorPos);
-    });
   };
 
   const handleCreateNewProject = async () => {
@@ -339,11 +335,19 @@ export const App: React.FC = () => {
             setCustomPresets(await listCustomPresets());
             setStatusMsg(`پریست «${name}» ذخیره شد.`);
           }}
+          onDeleteCustomPreset={async (id) => {
+            await deleteCustomPreset(id);
+            setCustomPresets(await listCustomPresets());
+            setStatusMsg('پریست شخصی حذف شد.');
+          }}
           onUpdateStyle={(updater: (prev: BookStyleConfig) => BookStyleConfig) =>
             setProject((p) => ({ ...p, style: updater(p.style) }))
           }
           onUpdateCover={(patch) =>
             setProject((p) => ({ ...p, cover: { ...p.cover, ...patch } }))
+          }
+          onUpdateFrontMatter={(patch: Partial<FrontMatterConfig>) =>
+            setProject((p) => ({ ...p, frontMatter: { ...(p.frontMatter ?? {}), ...patch } }))
           }
           onUpdateBibtex={(bibtex) => setProject((p) => ({ ...p, bibtex }))}
           onUploadFont={async (file, familyOverride) => {
@@ -391,31 +395,18 @@ export const App: React.FC = () => {
               insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
             }}
           />
-          <textarea
+          <MarkdownEditor
             ref={editorRef}
-            className="editor-textarea"
-            dir={project.style.direction}
-            style={{ fontFamily: `"${project.style.fonts.body}", "Vazirmatn", monospace` }}
             value={project.markdown}
-            onChange={(e) => setProject((p) => ({ ...p, markdown: e.target.value }))}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                e.preventDefault();
-                insertSnippetAtCursor('\n<!-- pagebreak -->\n', '');
-              }
+            direction={project.style.direction}
+            fontFamily={project.style.fonts.body}
+            onChange={(next) => setProject((p) => ({ ...p, markdown: next }))}
+            onDropImage={async (file) => {
+              const asset = await uploadMediaFile(file);
+              setMediaAssets(await listMediaAssets());
+              insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
+              setStatusMsg(`تصویر «${asset.fileName}» ذخیره و درج شد.`);
             }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={async (e) => {
-              const file = e.dataTransfer.files?.[0];
-              if (file && file.type.startsWith('image/')) {
-                e.preventDefault();
-                const asset = await uploadMediaFile(file);
-                setMediaAssets(await listMediaAssets());
-                insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
-                setStatusMsg(`تصویر «${asset.fileName}» ذخیره و درج شد.`);
-              }
-            }}
-            placeholder="متن Markdown خود را اینجا بنویسید، فایل .md وارد کنید، یا تصویر را بکشید و رها کنید..."
           />
         </section>
 

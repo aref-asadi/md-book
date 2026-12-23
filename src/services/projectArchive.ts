@@ -5,7 +5,7 @@ import { registerFontInBrowser } from './fontVault';
 
 /**
  * Exports a complete, portable `.mdbook.zip` containing the manuscript,
- * typography config, BibTeX references, media assets, and uploaded custom fonts.
+ * typography config, front matter, BibTeX references, media assets, and uploaded custom fonts.
  */
 export async function exportProjectZip(project: BookProject): Promise<Blob> {
   const zip = new JSZip();
@@ -21,6 +21,7 @@ export async function exportProjectZip(project: BookProject): Promise<Blob> {
         name: project.name,
         activePresetId: project.activePresetId,
         cover: project.cover,
+        frontMatter: project.frontMatter,
         style: project.style,
       },
       null,
@@ -70,6 +71,7 @@ export async function importProjectZip(file: File): Promise<BookProject> {
     markdown,
     bibtex,
     cover: parsedConfig.cover,
+    frontMatter: parsedConfig.frontMatter,
     activePresetId: parsedConfig.activePresetId,
     style: parsedConfig.style,
   };

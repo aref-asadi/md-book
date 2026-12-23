@@ -11,11 +11,18 @@ import {
   Type,
   Upload,
 } from 'lucide-react';
-import type { BookProject, BookStyleConfig, CitationStyle, FontAsset, TypographyPreset } from '../types/book';
+import type {
+  BookProject,
+  BookStyleConfig,
+  CitationStyle,
+  FontAsset,
+  FrontMatterConfig,
+  TypographyPreset,
+} from '../types/book';
 import type { MediaAsset, ReferenceTemplateAsset } from '../storage/db';
 import type { PreflightIssue } from '../engine/preflight';
 import { BUILTIN_PRESETS } from '../presets';
-import { parseBibTeX } from '../engine/citations';
+import { cslJsonToBibTeX, parseBibTeX } from '../engine/citations';
 
 type TabKey = 'presets' | 'fonts' | 'cover' | 'media' | 'citations' | 'preflight';
 
@@ -30,8 +37,10 @@ interface InspectorSidebarProps {
   preflightIssues: PreflightIssue[];
   onApplyPreset: (preset: TypographyPreset) => void;
   onSaveCustomPreset: (name: string) => void;
+  onDeleteCustomPreset: (id: string) => Promise<void>;
   onUpdateStyle: (updater: (prev: BookStyleConfig) => BookStyleConfig) => void;
   onUpdateCover: (patch: Partial<BookProject['cover']>) => void;
+  onUpdateFrontMatter: (patch: Partial<FrontMatterConfig>) => void;
   onUpdateBibtex: (bibtex: string) => void;
   onUploadFont: (file: File, familyOverride?: string) => Promise<void>;
   onDeleteFont: (id: string) => Promise<void>;
@@ -53,8 +62,10 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   preflightIssues,
   onApplyPreset,
   onSaveCustomPreset,
+  onDeleteCustomPreset,
   onUpdateStyle,
   onUpdateCover,
+  onUpdateFrontMatter,
   onUpdateBibtex,
   onUploadFont,
   onDeleteFont,
@@ -78,7 +89,9 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const coverImgInputRef = useRef<HTMLInputElement>(null);
   const refDocxInputRef = useRef<HTMLInputElement>(null);
+  const bibFileInputRef = useRef<HTMLInputElement>(null);
 
+  const customPresetIds = new Set(customPresets.map((p) => p.id));
   const allPresets = [...BUILTIN_PRESETS, ...customPresets];
   const distinctFontFamilies = Array.from(
     new Set([
@@ -93,7 +106,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   );
 
   const bibEntries = parseBibTeX(project.bibtex);
-  const { style, cover } = project;
+  const { style, cover, frontMatter } = project;
 
   const handleAddQuickBib = () => {
     if (!refKey.trim() || !refTitle.trim()) return;
@@ -104,6 +117,18 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
     setRefAuthor('');
     setRefTitle('');
     setRefVenue('');
+  };
+
+  const handleImportBibOrCsl = async (file: File) => {
+    const text = await file.text();
+    try {
+      const converted = file.name.toLowerCase().endsWith('.json')
+        ? cslJsonToBibTeX(text)
+        : text.trim();
+      onUpdateBibtex([project.bibtex.trim(), converted].filter(Boolean).join('\n\n'));
+    } catch {
+      alert('فرمت فایل منابع معتبر نیست (لطفاً .bib یا CSL-JSON معتبر انتخاب کنید).');
+    }
   };
 
   return (
@@ -172,9 +197,24 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 >
                   <div className="preset-card-title">
                     <span>{preset.localizedName}</span>
-                    <span className="preset-badge">
-                      {preset.category === 'book' ? 'کتابی' : 'علمی'}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span className="preset-badge">
+                        {preset.category === 'book' ? 'کتابی' : 'علمی'}
+                      </span>
+                      {customPresetIds.has(preset.id) && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          title="حذف پریست شخصی"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteCustomPreset(preset.id);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="preset-card-desc">{preset.description}</p>
                 </div>
@@ -192,7 +232,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     onChange={(e) =>
                       onUpdateStyle((s) => ({
                         ...s,
-                        page: { ...s.page, presetName: 'Custom', widthMm: Number(e.target.value) || 170 },
+                        page: {
+                          ...s.page,
+                          presetName: 'Custom',
+                          widthMm: Number(e.target.value) || 170,
+                        },
                       }))
                     }
                   />
@@ -205,7 +249,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     onChange={(e) =>
                       onUpdateStyle((s) => ({
                         ...s,
-                        page: { ...s.page, presetName: 'Custom', heightMm: Number(e.target.value) || 240 },
+                        page: {
+                          ...s.page,
+                          presetName: 'Custom',
+                          heightMm: Number(e.target.value) || 240,
+                        },
                       }))
                     }
                   />
@@ -298,10 +346,10 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             </div>
 
             <div className="panel-section">
-              <h4>تایپوگرافی، سرصفحه و اصول نگارش</h4>
+              <h4>تایپوگرافی بدنه، تیترها (H1–H4) و اجزا (pt)</h4>
               <div className="field-row">
                 <div className="field">
-                  <label>اندازه متن (pt)</label>
+                  <label>متن اصلی</label>
                   <input
                     type="number"
                     step="0.5"
@@ -332,6 +380,116 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
               <div className="field-row">
                 <div className="field">
+                  <label>H1 (فصل)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={style.headings.h1.fontSizePt}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        headings: {
+                          ...s.headings,
+                          h1: { ...s.headings.h1, fontSizePt: Number(e.target.value) || 18 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>H2 (بخش)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={style.headings.h2.fontSizePt}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        headings: {
+                          ...s.headings,
+                          h2: { ...s.headings.h2, fontSizePt: Number(e.target.value) || 14 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label>H3 (زیربخش)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={style.headings.h3.fontSizePt}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        headings: {
+                          ...s.headings,
+                          h3: { ...s.headings.h3, fontSizePt: Number(e.target.value) || 12.5 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>H4</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={style.headings.h4.fontSizePt}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        headings: {
+                          ...s.headings,
+                          h4: { ...s.headings.h4, fontSizePt: Number(e.target.value) || 11.5 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label>پانوشت (pt)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={style.citations.footnoteFontSizePt}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        citations: {
+                          ...s.citations,
+                          footnoteFontSizePt: Number(e.target.value) || 9.5,
+                        },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>کپشن و جدول (pt)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={style.captionFontSizePt}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) || 10;
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        captionFontSizePt: val,
+                        tableFontSizePt: val,
+                      }));
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
                   <label>تورفتگی سرخط (mm)</label>
                   <input
                     type="number"
@@ -345,52 +503,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   />
                 </div>
                 <div className="field">
-                  <label>اندازه H1 (pt)</label>
-                  <input
-                    type="number"
-                    value={style.headings.h1.fontSizePt}
-                    onChange={(e) =>
-                      onUpdateStyle((s) => ({
-                        ...s,
-                        headings: {
-                          ...s.headings,
-                          h1: { ...s.headings.h1, fontSizePt: Number(e.target.value) || 18 },
-                        },
-                      }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="field-row">
-                <div className="field">
-                  <label>جهت متن</label>
+                  <label>جهت / اعداد</label>
                   <select
-                    value={style.direction}
-                    onChange={(e) =>
-                      onUpdateStyle((s) => ({
-                        ...s,
-                        direction: e.target.value as 'rtl' | 'ltr',
-                      }))
-                    }
+                    value={`${style.direction}:${style.numerals}`}
+                    onChange={(e) => {
+                      const [dir, num] = e.target.value.split(':') as [
+                        'rtl' | 'ltr',
+                        'persian' | 'latin',
+                      ];
+                      onUpdateStyle((s) => ({ ...s, direction: dir, numerals: num }));
+                    }}
                   >
-                    <option value="rtl">راست‌به‌چپ (RTL)</option>
-                    <option value="ltr">چپ‌به‌راست (LTR)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>اعداد</label>
-                  <select
-                    value={style.numerals}
-                    onChange={(e) =>
-                      onUpdateStyle((s) => ({
-                        ...s,
-                        numerals: e.target.value as 'persian' | 'latin',
-                      }))
-                    }
-                  >
-                    <option value="persian">فارسی (۰-۹)</option>
-                    <option value="latin">لاتین (0-9)</option>
+                    <option value="rtl:persian">RTL + اعداد فارسی</option>
+                    <option value="rtl:latin">RTL + اعداد لاتین</option>
+                    <option value="ltr:latin">LTR + اعداد لاتین</option>
                   </select>
                 </div>
               </div>
@@ -421,6 +547,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  checked={style.editorial.chapterStartsOnOddPage}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      editorial: { ...s.editorial, chapterStartsOnOddPage: e.target.checked },
+                    }))
+                  }
+                />
+                <span>شروع فصل در صفحه فرد (چاپ کتاب دوطرفه)</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
                   checked={style.editorial.autoNumberHeadings}
                   onChange={(e) =>
                     onUpdateStyle((s) => ({
@@ -443,7 +583,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     }))
                   }
                 />
-                <span>سرصفحه زوج و فرد کتابی</span>
+                <span>سرصفحه زوج و فرد (نام کتاب / نام فصل پویا)</span>
               </label>
 
               <label className="checkbox-row">
@@ -623,6 +763,26 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               </div>
 
               <div className="field">
+                <label>فونت کلمات لاتین درون متن فارسی (Latin Fallback)</label>
+                <select
+                  value={style.fonts.latinFallback || ''}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      fonts: { ...s.fonts, latinFallback: e.target.value || undefined },
+                    }))
+                  }
+                >
+                  <option value="">همان فونت متن اصلی</option>
+                  {distinctFontFamilies.map((fam) => (
+                    <option key={fam} value={fam}>
+                      {fam}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
                 <label>فونت پانوشت (Footnotes)</label>
                 <select
                   value={style.fonts.footnote}
@@ -670,83 +830,125 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
         )}
 
         {tab === 'cover' && (
-          <div className="panel-section">
-            <h4>تنظیمات صفحه جلد</h4>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={cover.enabled}
-                onChange={(e) => onUpdateCover({ enabled: e.target.checked })}
-              />
-              <span>درج صفحه جلد مستقل در ابتدای فایل Word</span>
-            </label>
+          <>
+            <div className="panel-section">
+              <h4>تنظیمات صفحه جلد</h4>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={cover.enabled}
+                  onChange={(e) => onUpdateCover({ enabled: e.target.checked })}
+                />
+                <span>درج صفحه جلد مستقل در ابتدای فایل Word</span>
+              </label>
 
-            <div className="field">
-              <label>عنوان کتاب / مقاله</label>
-              <input
-                type="text"
-                value={cover.title}
-                onChange={(e) => onUpdateCover({ title: e.target.value })}
-              />
-            </div>
-
-            <div className="field">
-              <label>زیرعنوان</label>
-              <input
-                type="text"
-                value={cover.subtitle || ''}
-                onChange={(e) => onUpdateCover({ subtitle: e.target.value })}
-              />
-            </div>
-
-            <div className="field">
-              <label>نویسنده / مؤلف</label>
-              <input
-                type="text"
-                value={cover.author}
-                onChange={(e) => onUpdateCover({ author: e.target.value })}
-              />
-            </div>
-
-            <div className="field-row">
               <div className="field">
-                <label>ناشر / دانشگاه</label>
+                <label>عنوان کتاب / مقاله</label>
                 <input
                   type="text"
-                  value={cover.publisher || ''}
-                  onChange={(e) => onUpdateCover({ publisher: e.target.value })}
+                  value={cover.title}
+                  onChange={(e) => onUpdateCover({ title: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label>زیرعنوان</label>
+                <input
+                  type="text"
+                  value={cover.subtitle || ''}
+                  onChange={(e) => onUpdateCover({ subtitle: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label>نویسنده / مؤلف</label>
+                <input
+                  type="text"
+                  value={cover.author}
+                  onChange={(e) => onUpdateCover({ author: e.target.value })}
+                />
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label>ناشر / دانشگاه</label>
+                  <input
+                    type="text"
+                    value={cover.publisher || ''}
+                    onChange={(e) => onUpdateCover({ publisher: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label>سال انتشار</label>
+                  <input
+                    type="text"
+                    value={cover.year || ''}
+                    onChange={(e) => onUpdateCover({ year: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="btn"
+                onClick={() => coverImgInputRef.current?.click()}
+              >
+                <Upload size={14} />
+                <span>{cover.coverImagePath ? 'تغییر تصویر جلد' : 'آپلود تصویر جلد'}</span>
+              </button>
+              <input
+                ref={coverImgInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) await onUploadMedia(file, true);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
+            <div className="panel-section">
+              <h4>صفحات مقدماتی (Front Matter — اختیاری)</h4>
+              <div className="field">
+                <label>صفحه شناسنامه / کپی‌رایت</label>
+                <textarea
+                  rows={2}
+                  placeholder="مثلاً: کلیه حقوق برای مؤلف محفوظ است. شابک: ..."
+                  value={frontMatter?.copyrightText || ''}
+                  onChange={(e) => onUpdateFrontMatter({ copyrightText: e.target.value })}
                 />
               </div>
               <div className="field">
-                <label>سال انتشار</label>
+                <label>تقدیم‌نامه</label>
                 <input
                   type="text"
-                  value={cover.year || ''}
-                  onChange={(e) => onUpdateCover({ year: e.target.value })}
+                  placeholder="مثلاً: تقدیم به همه علاقه‌مندان دانش..."
+                  value={frontMatter?.dedication || ''}
+                  onChange={(e) => onUpdateFrontMatter({ dedication: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>چکیده (Abstract — مناسب پایان‌نامه و مقاله)</label>
+                <textarea
+                  rows={3}
+                  placeholder="خلاصه پژوهش یا کتاب..."
+                  value={frontMatter?.abstract || ''}
+                  onChange={(e) => onUpdateFrontMatter({ abstract: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>کلیدواژه‌ها (Keywords)</label>
+                <input
+                  type="text"
+                  placeholder="صفحه‌آرایی، نشر الکترونیک، Markdown"
+                  value={frontMatter?.keywords || ''}
+                  onChange={(e) => onUpdateFrontMatter({ keywords: e.target.value })}
                 />
               </div>
             </div>
-
-            <button
-              type="button"
-              className="btn"
-              onClick={() => coverImgInputRef.current?.click()}
-            >
-              <Upload size={14} />
-              <span>{cover.coverImagePath ? 'تغییر تصویر جلد' : 'آپلود تصویر جلد'}</span>
-            </button>
-            <input
-              ref={coverImgInputRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (file) await onUploadMedia(file, true);
-                e.target.value = '';
-              }}
-            />
-          </div>
+          </>
         )}
 
         {tab === 'media' && (
@@ -821,6 +1023,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   <option value="apa">APA 7th</option>
                   <option value="chicago">Chicago</option>
                   <option value="ieee">IEEE [1]</option>
+                  <option value="vancouver">Vancouver (1)</option>
                 </select>
               </div>
               <div className="field">
@@ -836,6 +1039,25 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   }
                 />
               </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => bibFileInputRef.current?.click()}
+              >
+                <Upload size={13} />
+                <span>ورود فایل منابع (.bib یا CSL-JSON)</span>
+              </button>
+              <input
+                ref={bibFileInputRef}
+                type="file"
+                accept=".bib,.json"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) await handleImportBibOrCsl(file);
+                  e.target.value = '';
+                }}
+              />
             </div>
 
             <div className="panel-section">
@@ -888,13 +1110,24 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       {entry.author} ({entry.year})
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onInsertIntoEditor(`[@${entry.key}]`)}
-                  >
-                    استناد
-                  </button>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="استناد درون‌متنی [@key]"
+                      onClick={() => onInsertIntoEditor(`[@${entry.key}]`)}
+                    >
+                      پرانتزی
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="استناد روایی @key"
+                      onClick={() => onInsertIntoEditor(`@${entry.key}`)}
+                    >
+                      روایی
+                    </button>
+                  </div>
                 </div>
               ))}
 
