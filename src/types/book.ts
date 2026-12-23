@@ -1,0 +1,177 @@
+export type TextDirection = 'rtl' | 'ltr';
+export type DocumentLanguage = 'fa' | 'en' | 'ar';
+export type NumeralSystem = 'persian' | 'latin';
+export type PresetCategory = 'book' | 'academic';
+export type Alignment = 'left' | 'right' | 'center' | 'both';
+export type CitationStyle = 'apa' | 'chicago' | 'ieee' | 'persian-academic' | 'persian-book';
+export type PageNumberFormat = 'decimal' | 'lowerRoman' | 'upperRoman' | 'persianAlpha' | 'none';
+
+/**
+ * Custom font uploaded by the user and persisted in IndexedDB.
+ */
+export interface FontAsset {
+  id: string;
+  family: string;
+  weight: 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900;
+  style: 'normal' | 'italic';
+  format: 'ttf' | 'otf' | 'woff2';
+  fileName: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  /** Stored as ArrayBuffer in IndexedDB (omitted when serializing lightweight metadata). */
+  buffer?: ArrayBuffer;
+}
+
+export interface FontRoleMapping {
+  body: string;
+  heading: string;
+  /** Optional secondary font for embedded Latin runs inside RTL documents */
+  latinFallback?: string;
+  monospace: string;
+  footnote: string;
+  caption: string;
+  /** If true, attempt OpenXML .odttf embedding for uploaded .ttf fonts */
+  embedUploadedTrueType: boolean;
+}
+
+export interface PageGeometry {
+  presetName: 'A4' | 'A5' | 'B5' | 'Vaziri' | 'Roghi' | 'Letter' | 'Custom';
+  /** Width in millimeters */
+  widthMm: number;
+  /** Height in millimeters */
+  heightMm: number;
+  /** Mirror inner/outer margins for double-sided print binding */
+  mirrorMargins: boolean;
+  marginsMm: {
+    top: number;
+    bottom: number;
+    /** Spine / binding margin when mirrorMargins is true; otherwise start side */
+    inner: number;
+    outer: number;
+    headerDistance: number;
+    footerDistance: number;
+  };
+}
+
+export interface ParagraphStyleSpec {
+  fontSizePt: number;
+  lineSpacing: number;
+  spaceBeforePt: number;
+  spaceAfterPt: number;
+  firstLineIndentMm: number;
+  /** Suppress first-line indent on the paragraph immediately following a heading */
+  noIndentAfterHeading: boolean;
+  alignment: Alignment;
+  widowControl: boolean;
+}
+
+export interface HeadingLevelSpec {
+  fontSizePt: number;
+  bold: boolean;
+  italic: boolean;
+  alignment: Alignment;
+  spaceBeforePt: number;
+  spaceAfterPt: number;
+  pageBreakBefore: boolean;
+  keepNext: boolean;
+  keepLines: boolean;
+  colorHex?: string;
+}
+
+export interface EditorialRules {
+  /** Automatically number headings (e.g., 1., 1.1., 1.1.1.) — standard in academic mode */
+  autoNumberHeadings: boolean;
+  /** Insert page break before every H1 chapter */
+  chapterStartsOnNewPage: boolean;
+  /** Start chapters on odd (recto) pages for print books */
+  chapterStartsOnOddPage: boolean;
+  /** Suppress header/footer on cover and chapter-opening pages */
+  differentFirstPage: boolean;
+  /** Use alternating even/odd running headers (book title vs. chapter title) */
+  evenAndOddHeaders: boolean;
+  /** Placement of captions */
+  tableCaptionPosition: 'above' | 'below';
+  figureCaptionPosition: 'above' | 'below';
+  /** Repeat table header row across page breaks */
+  repeatTableHeaderRow: boolean;
+  /** Persian orthography & typographic cleanup */
+  persianOrthography: {
+    enabled: boolean;
+    normalizeYeKaf: boolean;
+    fixPunctuationSpacing: boolean;
+    convertQuotesToGuillemets: boolean;
+    collapseDoubleSpaces: boolean;
+  };
+}
+
+export interface HeaderFooterConfig {
+  showRunningHeader: boolean;
+  evenHeaderText: 'bookTitle' | 'author' | 'custom' | 'none';
+  oddHeaderText: 'chapterTitle' | 'bookTitle' | 'custom' | 'none';
+  customHeaderText?: string;
+  showPageNumbers: boolean;
+  pageNumberPosition: 'footerCenter' | 'footerOuter' | 'headerOuter';
+  frontMatterNumberFormat: PageNumberFormat;
+  mainBodyNumberFormat: PageNumberFormat;
+}
+
+export interface CitationConfig {
+  style: CitationStyle;
+  bibliographyHeading: string;
+  hangingIndentMm: number;
+  footnoteFontSizePt: number;
+  footnoteLineSpacing: number;
+}
+
+export interface BookStyleConfig {
+  direction: TextDirection;
+  language: DocumentLanguage;
+  numerals: NumeralSystem;
+  page: PageGeometry;
+  fonts: FontRoleMapping;
+  body: ParagraphStyleSpec;
+  headings: {
+    h1: HeadingLevelSpec;
+    h2: HeadingLevelSpec;
+    h3: HeadingLevelSpec;
+    h4: HeadingLevelSpec;
+  };
+  captionFontSizePt: number;
+  tableFontSizePt: number;
+  codeFontSizePt: number;
+  blockquoteIndentMm: number;
+  editorial: EditorialRules;
+  headerFooter: HeaderFooterConfig;
+  citations: CitationConfig;
+}
+
+export interface TypographyPreset {
+  id: string;
+  name: string;
+  localizedName: string;
+  category: PresetCategory;
+  description: string;
+  config: BookStyleConfig;
+}
+
+export interface CoverConfig {
+  enabled: boolean;
+  title: string;
+  subtitle?: string;
+  author: string;
+  publisher?: string;
+  year?: string;
+  /** Virtual path in IndexedDB media store (e.g., "assets/cover.jpg") */
+  coverImagePath?: string;
+}
+
+export interface BookProject {
+  id: string;
+  name: string;
+  updatedAt: string;
+  markdown: string;
+  bibtex: string;
+  cover: CoverConfig;
+  activePresetId: string;
+  style: BookStyleConfig;
+}
