@@ -112,8 +112,8 @@ export interface EditorialRules {
 
 export interface HeaderFooterConfig {
   showRunningHeader: boolean;
-  evenHeaderText: 'bookTitle' | 'author' | 'custom' | 'none';
-  oddHeaderText: 'chapterTitle' | 'bookTitle' | 'custom' | 'none';
+  evenHeaderText: 'bookTitle' | 'chapterTitle' | 'author' | 'custom' | 'none';
+  oddHeaderText: 'chapterTitle' | 'bookTitle' | 'author' | 'custom' | 'none';
   customHeaderText?: string;
   showPageNumbers: boolean;
   pageNumberPosition: 'footerCenter' | 'footerOuter' | 'headerOuter';
