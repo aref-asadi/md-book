@@ -93,6 +93,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 10.5,
       tableFontSizePt: 10.5,
+      tableStyle: 'grid',
       codeFontSizePt: 9.5,
       blockquoteIndentMm: 10,
       editorial: {
@@ -224,6 +225,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 9.5,
       tableFontSizePt: 9.5,
+      tableStyle: 'grid',
       codeFontSizePt: 9,
       blockquoteIndentMm: 8,
       editorial: {
@@ -355,6 +357,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 10.5,
       tableFontSizePt: 10.5,
+      tableStyle: 'darkHeader',
       codeFontSizePt: 9.5,
       blockquoteIndentMm: 12,
       editorial: {
@@ -486,6 +489,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 8.5,
       tableFontSizePt: 8.5,
+      tableStyle: 'grid',
       codeFontSizePt: 8,
       blockquoteIndentMm: 6,
       editorial: {
@@ -531,7 +535,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
     localizedName: 'کتاب استارتاپ‌لب (الگوی شخصی پارادوکس رفاه)',
     category: 'book',
     description:
-      'قالب شخصی‌سازی‌شده کتاب‌های ترجمه و مدیریتی (بر اساس پارادوکس رفاه): قطع وزیری مدرن (۱۷×۲۴)، پشتیبانی از جلد تمام‌تصویر، جداکننده بخش (:::part)، نقل‌قول فصل (:::epigraph)، باکس خلاصه ایده (:::summary)، پاراگراف بدون تورفتگی و پانوشت تحلیلی.',
+      'قالب شخصی‌سازی‌شده کتاب‌های ترجمه و مدیریتی (بر اساس پارادوکس رفاه): قطع وزیری مدرن (۱۷×۲۴)، پشتیبانی از جلد تمام‌تصویر، جداکننده بخش (:::part)، نقل‌قول فصل (:::epigraph)، باکس خلاصه ایده (:::summary)، جدول سرستون تیره و پانوشت تحلیلی.',
     config: {
       direction: 'rtl',
       language: 'fa',
@@ -617,6 +621,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 9.5,
       tableFontSizePt: 9.5,
+      tableStyle: 'darkHeader',
       codeFontSizePt: 9,
       blockquoteIndentMm: 10,
       editorial: {
@@ -662,7 +667,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
     localizedName: 'پایان‌نامه علوم پزشکی البرز (قالب شخصی دی ۱۴۰۲)',
     category: 'academic',
     description:
-      'مطابق دستورالعمل رسمی دانشگاه علوم پزشکی البرز (دی ۱۴۰۲): A4 با حاشیه عطف ۳ سم و بقیه ۲ سم، B Nazanin 14 و Times New Roman 12، صفحه بسم‌الله/اظهارنامه/حق‌چاپ/اختصارات/فهرست جداول و اشکال، صفحه مستقل عنوان فصل (B Titr 18/22)، بخش انگلیسی انتهایی و منابع Vancouver.',
+      'مطابق دستورالعمل رسمی دانشگاه علوم پزشکی البرز (دی ۱۴۰۲): A4 با حاشیه عطف ۳ سم و بقیه ۲ سم، B Nazanin 14 و Times New Roman 12، صفحه بسم‌الله/اظهارنامه/حق‌چاپ/اختصارات/فهرست جداول و اشکال خودکار (SEQ)، جدول علمی سه‌خطی، صفحه مستقل عنوان فصل و منابع Vancouver.',
     config: {
       direction: 'rtl',
       language: 'fa',
@@ -748,6 +753,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 12,
       tableFontSizePt: 11,
+      tableStyle: 'academic',
       codeFontSizePt: 10,
       blockquoteIndentMm: 12,
       editorial: {
@@ -879,6 +885,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 12,
       tableFontSizePt: 11,
+      tableStyle: 'academic',
       codeFontSizePt: 9.5,
       blockquoteIndentMm: 12,
       editorial: {
@@ -1009,6 +1016,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 9,
       tableFontSizePt: 9.5,
+      tableStyle: 'grid',
       codeFontSizePt: 9,
       blockquoteIndentMm: 8,
       editorial: {
@@ -1139,6 +1147,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       },
       captionFontSizePt: 10,
       tableFontSizePt: 10,
+      tableStyle: 'academic',
       codeFontSizePt: 10,
       blockquoteIndentMm: 12.7,
       editorial: {
