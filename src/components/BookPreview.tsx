@@ -8,6 +8,7 @@ import { formatBibliographyEntry, isLatinBibEntry, processCitationsInMarkdown } 
 import { formatNumber, normalizeTextSegment } from '../engine/orthography';
 import { renderMathInHtml } from '../engine/mathAndFrontmatter';
 import { extractEditorialBlocks, parseAbbreviations } from '../engine/editorialBlocks';
+import { resolveTableCaptionsAndCrossRefs } from '../engine/crossRefs';
 
 interface BookPreviewProps {
   project: BookProject;
@@ -46,8 +47,12 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
 
     const rawBody = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
     const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(rawBody);
-    const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
+    const { markdown: crossRefMd, tableCaptionsById } = resolveTableCaptionsAndCrossRefs(
       markdownWithTokens,
+      style
+    );
+    const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
+      crossRefMd,
       project.bibtex,
       style.citations.style,
       style.numerals
@@ -74,6 +79,15 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
         blockHtml = `<div class="pv-summary-box"><div class="pv-summary-title">${escapeHtml(blk.title || 'خلاصه ایده')}</div><p>${escapeHtml(blk.body)}</p></div>`;
       }
       rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), blockHtml);
+    }
+
+    // Inject explicit table captions in preview
+    let tblPreviewIdx = 0;
+    for (const [id, meta] of tableCaptionsById.entries()) {
+      tblPreviewIdx += 1;
+      const prefix = style.language === 'fa' ? 'جدول' : 'Table';
+      const capHtml = `<div class="pv-table-caption">${prefix} ${formatNumber(tblPreviewIdx, style.numerals)}: ${escapeHtml(meta.title)}</div>`;
+      rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), capHtml);
     }
 
     // Apply auto-numbering on headings in live preview when enabled
@@ -115,10 +129,11 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
     return { html: rendered, bibliographyHtml: bibSection };
   }, [project.markdown, project.bibtex, style, resolvedUrls]);
 
-  // Scale sheet width proportionally to real page width in mm (1mm ≈ 3.15px, clamped for viewport)
   const sheetWidthPx = Math.round(Math.min(700, Math.max(360, style.page.widthMm * 3.15)));
   const sheetMinHeightPx = Math.round(sheetWidthPx * (style.page.heightMm / style.page.widthMm));
   const coverUrl = cover.coverImagePath ? resolvedUrls[cover.coverImagePath] : null;
+  const bismillahUrl = thesis?.bismillahImagePath ? resolvedUrls[thesis.bismillahImagePath] : null;
+  const signatureUrl = thesis?.signatureImagePath ? resolvedUrls[thesis.signatureImagePath] : null;
 
   const paddingTop = `${Math.round(style.page.marginsMm.top * 1.45)}px`;
   const paddingBottom = `${Math.round(style.page.marginsMm.bottom * 1.45)}px`;
@@ -145,7 +160,23 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
         thesis.englishTitle?.trim())
   );
 
-  // Scoped CSS reflecting every preset typographic property live
+  const tableStyleVariant = style.tableStyle ?? 'grid';
+  const tableVariantCss =
+    tableStyleVariant === 'academic'
+      ? `
+        .pv-scoped table { border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a; }
+        .pv-scoped th, .pv-scoped td { border: none; }
+        .pv-scoped th { background: transparent; border-bottom: 1.5px solid #0f172a; font-weight: 700; }
+      `
+      : tableStyleVariant === 'darkHeader'
+        ? `
+          .pv-scoped table { border-top: 1px solid #1e293b; border-bottom: 1.5px solid #1e293b; }
+          .pv-scoped th, .pv-scoped td { border: none; border-bottom: 1px solid #cbd5e1; }
+          .pv-scoped th { background: #1e293b; color: #ffffff; font-weight: 700; }
+          .pv-scoped tbody tr:nth-child(even) td { background: #f8fafc; }
+        `
+        : '';
+
   const dynamicPreviewCss = `
     .pv-scoped {
       font-family: "${style.fonts.body}", "Vazirmatn", serif;
@@ -164,6 +195,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       font-size: ${style.headings.h1.fontSizePt}pt;
       text-align: ${style.headings.h1.alignment === 'both' ? 'justify' : style.headings.h1.alignment};
       font-weight: ${style.headings.h1.bold ? 700 : 400};
+      ${style.headings.h1.colorHex ? `color: #${style.headings.h1.colorHex};` : ''}
       margin-top: ${style.editorial.chapterTitleOnSeparatePage ? 40 : style.headings.h1.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h1.spaceAfterPt}pt;
       ${
@@ -176,6 +208,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
       font-size: ${style.headings.h2.fontSizePt}pt;
       text-align: ${style.headings.h2.alignment === 'both' ? 'justify' : style.headings.h2.alignment};
+      ${style.headings.h2.colorHex ? `color: #${style.headings.h2.colorHex};` : ''}
       margin-top: ${style.headings.h2.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h2.spaceAfterPt}pt;
     }
@@ -194,6 +227,15 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       margin-bottom: ${style.headings.h4.spaceAfterPt}pt;
     }
     .pv-scoped table { font-size: ${style.tableFontSizePt}pt; }
+    .pv-table-caption {
+      text-align: center;
+      font-family: "${style.fonts.caption}", "${style.fonts.body}", sans-serif;
+      font-size: ${style.captionFontSizePt}pt;
+      font-weight: 700;
+      margin: 12px 0 4px;
+      color: #1e293b;
+    }
+    ${tableVariantCss}
     .pv-scoped pre { font-size: ${style.codeFontSizePt}pt; font-family: "${style.fonts.monospace}", monospace; }
     .pv-scoped .footnotes {
       margin-top: 24px;
@@ -234,7 +276,15 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             fontFamily: `"${style.fonts.heading}", "Vazirmatn", serif`,
           }}
         >
-          <div style={{ fontSize: '20pt', fontWeight: 700 }}>بسم الله الرحمن الرحیم</div>
+          {bismillahUrl ? (
+            <img
+              src={bismillahUrl}
+              alt="بسم الله الرحمن الرحیم"
+              style={{ maxWidth: '68%', maxHeight: 220, objectFit: 'contain' }}
+            />
+          ) : (
+            <div style={{ fontSize: '20pt', fontWeight: 700 }}>بسم الله الرحمن الرحیم</div>
+          )}
         </div>
       )}
 
@@ -293,7 +343,8 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
               )}
               {(cover.year || thesis.registerNumber) && (
                 <div style={{ fontSize: '10.5pt', color: '#475569', marginTop: 12 }}>
-                  {cover.year} {thesis.registerNumber ? `• شماره پایان‌نامه: ${thesis.registerNumber}` : ''}
+                  {cover.year}{' '}
+                  {thesis.registerNumber ? `• شماره پایان‌نامه: ${thesis.registerNumber}` : ''}
                 </div>
               )}
             </>
@@ -345,12 +396,30 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>اظهارنامه دانشجو</h3>
               <p style={{ textIndent: 0 }}>{thesis.declarationText}</p>
+              {signatureUrl && (
+                <div style={{ textAlign: 'end', marginTop: 10 }}>
+                  <img
+                    src={signatureUrl}
+                    alt="امضای دانشجو"
+                    style={{ maxHeight: 60, display: 'inline-block' }}
+                  />
+                </div>
+              )}
             </div>
           )}
           {thesis?.enabled && thesis.copyrightRulesText?.trim() && (
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>حق چاپ، نشر و مالکیت معنوی</h3>
               <p style={{ textIndent: 0, whiteSpace: 'pre-line' }}>{thesis.copyrightRulesText}</p>
+              {signatureUrl && (
+                <div style={{ textAlign: 'end', marginTop: 10 }}>
+                  <img
+                    src={signatureUrl}
+                    alt="امضای دانشجو"
+                    style={{ maxHeight: 60, display: 'inline-block' }}
+                  />
+                </div>
+              )}
             </div>
           )}
           {frontMatter?.copyrightText?.trim() && (
@@ -390,7 +459,14 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
                 <tbody>
                   {abbrRows.map((r, i) => (
                     <tr key={`${r.symbol}-${i}`}>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '4px 8px', fontWeight: 700, textAlign: 'left' }}>
+                      <td
+                        style={{
+                          border: '1px solid #cbd5e1',
+                          padding: '4px 8px',
+                          fontWeight: 700,
+                          textAlign: 'left',
+                        }}
+                      >
                         {r.symbol}
                       </td>
                       <td style={{ border: '1px solid #cbd5e1', padding: '4px 8px', textAlign: 'left' }}>
@@ -465,17 +541,41 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             <div style={{ marginBottom: 20 }}>
               <h3 style={{ textAlign: 'center' }}>Declaration</h3>
               <p>{thesis.englishDeclaration}</p>
+              {signatureUrl && (
+                <div style={{ textAlign: 'right', marginTop: 10 }}>
+                  <img
+                    src={signatureUrl}
+                    alt="Student Signature"
+                    style={{ maxHeight: 55, display: 'inline-block' }}
+                  />
+                </div>
+              )}
             </div>
           )}
           {thesis.englishTitle?.trim() && (
-            <div style={{ textAlign: 'center', marginTop: 28, borderTop: '1px dashed #cbd5e1', paddingTop: 20 }}>
-              {thesis.englishUniversity && <div><strong>{thesis.englishUniversity}</strong></div>}
+            <div
+              style={{
+                textAlign: 'center',
+                marginTop: 28,
+                borderTop: '1px dashed #cbd5e1',
+                paddingTop: 20,
+              }}
+            >
+              {thesis.englishUniversity && (
+                <div>
+                  <strong>{thesis.englishUniversity}</strong>
+                </div>
+              )}
               {thesis.englishFaculty && <div>{thesis.englishFaculty}</div>}
               {thesis.englishDegree && <div style={{ margin: '6px 0 16px' }}>{thesis.englishDegree}</div>}
               <h2 style={{ margin: '12px 0 16px' }}>{thesis.englishTitle}</h2>
               {thesis.englishSupervisor && <div>Supervisor: {thesis.englishSupervisor}</div>}
               {thesis.englishAdvisor && <div>Advisor: {thesis.englishAdvisor}</div>}
-              {thesis.englishAuthor && <div style={{ marginTop: 10 }}><strong>By: {thesis.englishAuthor}</strong></div>}
+              {thesis.englishAuthor && (
+                <div style={{ marginTop: 10 }}>
+                  <strong>By: {thesis.englishAuthor}</strong>
+                </div>
+              )}
               {thesis.englishYear && <div style={{ marginTop: 8 }}>{thesis.englishYear}</div>}
             </div>
           )}
