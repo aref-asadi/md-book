@@ -42,6 +42,8 @@ import { formatBibliographyEntry, processCitationsInMarkdown } from './citations
 import { postProcessDocxBlob } from './docxPostProcessor';
 import { latexToDocxMath } from './mathToOmml';
 
+type MdToken = ReturnType<MarkdownIt['parse']>[number];
+
 // OpenXML unit conversions (see AGENTS.md)
 const mmToTwips = (mm: number): number => Math.round(mm * 56.6929133858);
 const ptToTwips = (pt: number): number => Math.round(pt * 20);
@@ -177,7 +179,6 @@ function createBidiTextRuns(
     return [createTextRun(text, style, opts)];
   }
 
-  // Match contiguous Latin phrases (at least one ASCII letter)
   const segments = text.split(/([A-Za-z][A-Za-z0-9._:/+-]*(?:\s+[A-Za-z0-9._:/+-]+)*)/g);
   const runs: TextRun[] = [];
 
@@ -201,7 +202,7 @@ function createBidiTextRuns(
 }
 
 function parseInlineRuns(
-  tokens: MarkdownIt.Token[],
+  tokens: MdToken[],
   style: BookStyleConfig,
   footnotesByLabel: Map<string, ParsedFootnote>,
   baseOpts?: { fontFamily?: string; sizePt?: number; bold?: boolean; italics?: boolean; color?: string }
@@ -301,10 +302,10 @@ function parseInlineRuns(
 
 function buildHeadingParagraph(
   level: 1 | 2 | 3 | 4,
-  inlineTokens: MarkdownIt.Token[],
+  inlineTokens: MdToken[],
   style: BookStyleConfig,
   footnotesByLabel: Map<string, ParsedFootnote>,
-  counters: [number, number, number, number],
+  counters: number[],
   isFirstChapter: boolean,
   suppressPageBreak: boolean
 ): Paragraph {
@@ -321,8 +322,10 @@ function buildHeadingParagraph(
           ? HeadingLevel.HEADING_3
           : HeadingLevel.HEADING_4;
 
-  counters[level - 1] += 1;
-  for (let i = level; i < 4; i++) counters[i] = 0;
+  counters[level - 1] = (counters[level - 1] ?? 0) + 1;
+  for (let i = level; i < 4; i++) {
+    counters[i] = 0;
+  }
 
   const prefixRuns: ParagraphChild[] = [];
   if (style.editorial.autoNumberHeadings) {
@@ -385,7 +388,6 @@ function buildHeaderFooter(
     const children: ParagraphChild[] = [];
 
     if (mode === 'chapterTitle') {
-      // Dynamic Word STYLEREF field displays the current Heading 1 chapter title automatically
       children.push(new SimpleField('STYLEREF "Heading 1"'));
     } else {
       let headerText = '';
@@ -493,7 +495,7 @@ export async function compileProjectToDocx(
   const chapterChunks: Array<Array<Paragraph | Table>> = [[]];
   let currentChunk = chapterChunks[0];
 
-  const headingCounters: [number, number, number, number] = [0, 0, 0, 0];
+  const headingCounters: number[] = [0, 0, 0, 0];
   let chapterCount = 0;
   let figureCount = 0;
   let tableCount = 0;
