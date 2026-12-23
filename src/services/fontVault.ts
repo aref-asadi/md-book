@@ -1,5 +1,5 @@
 import { getDB } from '../storage/db';
-import type { FontAsset } from '../types/book';
+import type { BookStyleConfig, FontAsset } from '../types/book';
 
 const registeredFontIds = new Set<string>();
 
@@ -38,10 +38,6 @@ function inferFamilyFromName(fileName: string): string {
   );
 }
 
-/**
- * Registers a persisted FontAsset with the browser's CSS Font Loading API
- * so both the editor and live paged preview render with it immediately.
- */
 export async function registerFontInBrowser(asset: FontAsset): Promise<boolean> {
   if (!asset.buffer || registeredFontIds.has(asset.id)) {
     return true;
@@ -61,10 +57,6 @@ export async function registerFontInBrowser(asset: FontAsset): Promise<boolean> 
   }
 }
 
-/**
- * Loads all stored fonts from IndexedDB and registers them in document.fonts.
- * Call once during app bootstrap.
- */
 export async function hydrateFontVault(): Promise<FontAsset[]> {
   const db = await getDB();
   const assets = await db.getAll('fonts');
@@ -118,4 +110,57 @@ export async function deleteCustomFont(id: string): Promise<void> {
 export async function getDistinctUploadedFamilies(): Promise<string[]> {
   const fonts = await listCustomFonts();
   return Array.from(new Set(fonts.map((f) => f.family))).sort();
+}
+
+export interface RequiredFontStatus {
+  family: string;
+  roles: string[];
+  isUploaded: boolean;
+  hasTrueType: boolean;
+  isSystemOrWebDefault: boolean;
+}
+
+const SYSTEM_OR_WEB_FONTS = new Set(['Times New Roman', 'Georgia', 'Consolas']);
+
+/**
+ * Computes which fonts the active preset/style requires and whether each one
+ * has been uploaded to IndexedDB (and whether a TTF/OTF exists for Word embedding).
+ */
+export function getRequiredPresetFonts(
+  style: BookStyleConfig,
+  uploadedFonts: FontAsset[]
+): RequiredFontStatus[] {
+  const roleMap = new Map<string, string[]>();
+  const addRole = (family: string | undefined, roleLabel: string) => {
+    if (!family?.trim()) return;
+    const list = roleMap.get(family) ?? [];
+    if (!list.includes(roleLabel)) list.push(roleLabel);
+    roleMap.set(family, list);
+  };
+
+  addRole(style.fonts.body, 'متن اصلی');
+  addRole(style.fonts.heading, 'تیترها و فصل‌ها');
+  addRole(style.fonts.footnote, 'پانوشت');
+  addRole(style.fonts.caption, 'کپشن و جدول');
+  addRole(style.fonts.latinFallback, 'متن لاتین');
+
+  const result: RequiredFontStatus[] = [];
+  for (const [family, roles] of roleMap.entries()) {
+    const matches = uploadedFonts.filter(
+      (f) => f.family.trim().toLowerCase() === family.trim().toLowerCase()
+    );
+    const isUploaded = matches.length > 0;
+    const hasTrueType = matches.some((f) => f.format === 'ttf' || f.format === 'otf');
+    const isSystemOrWebDefault = SYSTEM_OR_WEB_FONTS.has(family);
+
+    result.push({
+      family,
+      roles,
+      isUploaded,
+      hasTrueType,
+      isSystemOrWebDefault,
+    });
+  }
+
+  return result;
 }
