@@ -13,8 +13,6 @@ import type {
   BookProject,
   BookStyleConfig,
   FontAsset,
-  FrontMatterConfig,
-  ThesisConfig,
   TypographyPreset,
 } from './types/book';
 import {
@@ -39,7 +37,6 @@ import {
 } from './services/fontVault';
 import { deleteMediaAsset, listMediaAssets, uploadMediaFile } from './services/mediaVault';
 import { createDefaultProject } from './data/defaultProject';
-import { runPreflightChecks } from './engine/preflight';
 import { compileProjectToDocx } from './engine/docxCompiler';
 import { importDocxToMarkdown } from './engine/docxImporter';
 import {
@@ -48,7 +45,7 @@ import {
 } from './engine/referenceDocxParser';
 import { buildPresetJsonBlob, parsePresetJson } from './services/presetTransfer';
 import { exportProjectZip, importProjectZip } from './services/projectArchive';
-import { parseFrontmatter } from './engine/mathAndFrontmatter';
+import { parseExtendedFrontmatter } from './engine/markdownDocumentParser';
 import { BUILTIN_PRESETS } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
@@ -138,11 +135,6 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [project]);
 
-  const preflightIssues = useMemo(
-    () => runPreflightChecks(project, mediaAssets, uploadedFonts),
-    [project, mediaAssets, uploadedFonts]
-  );
-
   const docStats = useMemo(() => {
     const clean = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
     const words = clean ? clean.split(/\s+/).length : 0;
@@ -178,10 +170,18 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleInsertFootnote = () => {
+    if (editorRef.current) {
+      editorRef.current.insertFootnote();
+    }
+  };
+
   const handleJumpToOutlineItem = (item: OutlineItem) => {
     editorRef.current?.scrollToLine(item.lineNumber);
     if (item.previewHeadingIndex >= 0) {
-      const headings = document.querySelectorAll('.preview-content h1, .preview-content h2, .preview-content h3, .preview-content h4');
+      const headings = document.querySelectorAll(
+        '.preview-content h1, .preview-content h2, .preview-content h3, .preview-content h4'
+      );
       const target = headings[item.previewHeadingIndex];
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -194,9 +194,9 @@ export const App: React.FC = () => {
     const fresh: BookProject = {
       ...base,
       id: `book-${Date.now()}`,
-      name: `کتاب جدید ${projects.length + 1}`,
-      markdown: '# فصل اول\n\nشروع نوشتن کتاب جدید...\n',
-      cover: { ...base.cover, title: `کتاب جدید ${projects.length + 1}` },
+      name: `سند جدید ${projects.length + 1}`,
+      markdown: `---\npreset: ${project.activePresetId}\ntitle: سند جدید ${projects.length + 1}\nauthor: نام نویسنده\nyear: ۱۴۰۵\ntoc: true\n---\n\n# فصل اول: مقدمه\n\nشروع نوشتن...\n`,
+      cover: { ...base.cover, title: `سند جدید ${projects.length + 1}` },
     };
     await saveProject(fresh);
     setProjects((prev) => [fresh, ...prev]);
@@ -217,25 +217,17 @@ export const App: React.FC = () => {
   };
 
   const handleImportMarkdown = (content: string, fileName: string) => {
-    const fm = parseFrontmatter(content);
-    const matchedPreset = fm?.preset
-      ? BUILTIN_PRESETS.find((pr) => pr.id === fm.preset)
+    const { meta } = parseExtendedFrontmatter(content);
+    const matchedPreset = meta.preset
+      ? BUILTIN_PRESETS.find((pr) => pr.id === meta.preset)
       : undefined;
 
     setProject((p) => ({
       ...p,
-      name: fm?.title || fileName.replace(/\.(md|markdown|txt)$/i, ''),
+      name: meta.title || fileName.replace(/\.(md|markdown|txt)$/i, ''),
       markdown: content,
       activePresetId: matchedPreset ? matchedPreset.id : p.activePresetId,
       style: matchedPreset ? structuredClone(matchedPreset.config) : p.style,
-      cover: {
-        ...p.cover,
-        title: fm?.title ?? p.cover.title,
-        subtitle: fm?.subtitle ?? p.cover.subtitle,
-        author: fm?.author ?? p.cover.author,
-        publisher: fm?.publisher ?? p.cover.publisher,
-        year: fm?.year ?? p.cover.year,
-      },
     }));
     setStatusMsg(`فایل «${fileName}» با موفقیت وارد شد.`);
   };
@@ -248,8 +240,7 @@ export const App: React.FC = () => {
       setProject((p) => ({
         ...p,
         name: cleanName,
-        markdown,
-        cover: { ...p.cover, title: cleanName },
+        markdown: `---\npreset: ${p.activePresetId}\ntitle: ${cleanName}\ntoc: true\n---\n\n${markdown}`,
       }));
       setStatusMsg(
         `فایل «${file.name}» وارد شد (${stats.headings} تیتر، ${stats.paragraphs} پاراگراف، ${stats.tables} جدول، ${stats.footnotes} پانوشت).`
@@ -270,7 +261,11 @@ export const App: React.FC = () => {
         uploadedFonts,
         referenceTemplate,
       });
-      const safeTitle = (project.cover.title || project.name || 'book').replace(/[/\\?%*:|"<>]/g, '-');
+      const { meta } = parseExtendedFrontmatter(project.markdown);
+      const safeTitle = (meta.title || project.cover.title || project.name || 'book').replace(
+        /[/\\?%*:|"<>]/g,
+        '-'
+      );
       downloadBlob(blob, `${safeTitle}.docx`);
       setStatusMsg('فایل DOCX با موفقیت ساخته و دانلود شد.');
     } catch (err) {
@@ -354,7 +349,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-sm"
-            title={sidebarCollapsed ? 'باز کردن پنل تنظیمات' : 'جمع کردن پنل تنظیمات (حالت تمرکز)'}
+            title={sidebarCollapsed ? 'باز کردن پنل' : 'جمع کردن پنل (حالت تمرکز)'}
             onClick={() => setSidebarCollapsed((c) => !c)}
           >
             {sidebarCollapsed ? <PanelRightOpen size={15} /> : <PanelRightClose size={15} />}
@@ -381,7 +376,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-sm"
-            title="پروژه کتاب جدید"
+            title="سند جدید"
             onClick={handleCreateNewProject}
           >
             <Plus size={14} />
@@ -459,22 +454,11 @@ export const App: React.FC = () => {
             mediaAssets={mediaAssets}
             referenceTemplate={referenceTemplate}
             referenceInspectionReport={referenceInspectionReport}
-            preflightIssues={preflightIssues}
             onApplyPreset={(preset) =>
               setProject((p) => ({
                 ...p,
                 activePresetId: preset.id,
                 style: structuredClone(preset.config),
-                thesis:
-                  preset.id === 'academic-alborz-thesis'
-                    ? {
-                        enabled: true,
-                        includeBismillah: true,
-                        includeListOfTables: true,
-                        includeListOfFigures: true,
-                        ...(p.thesis ?? {}),
-                      }
-                    : p.thesis,
               }))
             }
             onUpdateActivePreset={async (updatedPreset) => {
@@ -515,18 +499,6 @@ export const App: React.FC = () => {
             onUpdateStyle={(updater: (prev: BookStyleConfig) => BookStyleConfig) =>
               setProject((p) => ({ ...p, style: updater(p.style) }))
             }
-            onUpdateCover={(patch) =>
-              setProject((p) => ({ ...p, cover: { ...p.cover, ...patch } }))
-            }
-            onUpdateFrontMatter={(patch: Partial<FrontMatterConfig>) =>
-              setProject((p) => ({ ...p, frontMatter: { ...(p.frontMatter ?? {}), ...patch } }))
-            }
-            onUpdateThesis={(patch: Partial<ThesisConfig>) =>
-              setProject((p) => ({
-                ...p,
-                thesis: { enabled: false, ...(p.thesis ?? {}), ...patch },
-              }))
-            }
             onUpdateBibtex={(bibtex) => setProject((p) => ({ ...p, bibtex }))}
             onUploadFont={async (file, familyOverride) => {
               const asset = await uploadCustomFont(file, { family: familyOverride });
@@ -537,38 +509,17 @@ export const App: React.FC = () => {
               await deleteCustomFont(id);
               setUploadedFonts(await listCustomFonts());
             }}
-            onUploadMedia={async (file, asCover) => {
+            onUploadMedia={async (file) => {
               const asset = await uploadMediaFile(file);
               setMediaAssets(await listMediaAssets());
-              if (asCover) {
-                setProject((p) => ({ ...p, cover: { ...p.cover, coverImagePath: asset.path } }));
-              } else {
-                insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
-              }
-            }}
-            onUploadThesisAsset={async (file, target) => {
-              const asset = await uploadMediaFile(file);
-              setMediaAssets(await listMediaAssets());
-              setProject((p) => ({
-                ...p,
-                thesis: {
-                  enabled: true,
-                  ...(p.thesis ?? {}),
-                  ...(target === 'bismillah'
-                    ? { bismillahImagePath: asset.path }
-                    : { signatureImagePath: asset.path }),
-                },
-              }));
-              setStatusMsg(
-                target === 'bismillah'
-                  ? 'تصویر خطاطی «بسم‌الله» ذخیره و فعال شد.'
-                  : 'تصویر «امضای دانشجو» ذخیره و فعال شد.'
-              );
+              setStatusMsg(`تصویر «${asset.fileName}» (${asset.path}) اضافه شد.`);
             }}
             onDeleteMedia={async (path) => {
               await deleteMediaAsset(path);
               setMediaAssets(await listMediaAssets());
             }}
+            onImportMarkdown={handleImportMarkdown}
+            onImportDocx={handleImportDocx}
             onUploadReferenceTemplate={async (file) => {
               try {
                 const tpl = await saveReferenceTemplate(file);
@@ -596,15 +547,15 @@ export const App: React.FC = () => {
                 const preset: TypographyPreset = {
                   id: `custom-docx-${Date.now()}`,
                   name: cleanName,
-                  localizedName: `قالب Word: ${cleanName}`,
+                  localizedName: cleanName,
                   category: merged.editorial.autoNumberHeadings ? 'academic' : 'book',
-                  description: `استخراج‌شده از فایل ${referenceTemplate.fileName} (${merged.page.widthMm}×${merged.page.heightMm}mm، ${merged.fonts.body} ${merged.body.fontSizePt}pt)`,
+                  description: `استخراج‌شده از ${referenceTemplate.fileName} (${merged.page.widthMm}×${merged.page.heightMm}mm، ${merged.fonts.body} ${merged.body.fontSizePt}pt)`,
                   config: structuredClone(merged),
                 };
                 await saveCustomPreset(preset);
                 setCustomPresets(await listCustomPresets());
                 setProject((p) => ({ ...p, activePresetId: preset.id, style: merged }));
-                setStatusMsg(`پریست «${preset.localizedName}» از فایل Word ساخته و ذخیره شد.`);
+                setStatusMsg(`پریست «${preset.localizedName}» ذخیره شد.`);
               } catch (err) {
                 console.error(err);
                 setStatusMsg('خطا در ساخت پریست از فایل Word.');
@@ -624,7 +575,7 @@ export const App: React.FC = () => {
                   name: cleanName,
                   localizedName: cleanName,
                   category: mergedStyle.editorial.autoNumberHeadings ? 'academic' : 'book',
-                  description: `استخراج‌شده از ${referenceTemplate.fileName} (${report.widthMm}×${report.heightMm}mm، ${report.bodyFont} ${report.bodySizePt}pt)`,
+                  description: `استخراج‌شده از ${referenceTemplate.fileName}`,
                   config: structuredClone(mergedStyle),
                 };
                 handleExportPresetJson(preset);
@@ -640,6 +591,7 @@ export const App: React.FC = () => {
               setStatusMsg('قالب مرجع حذف شد.');
             }}
             onInsertIntoEditor={(snippet) => insertSnippetAtCursor(snippet)}
+            onNotify={(msg) => setStatusMsg(msg)}
           />
         )}
 
@@ -648,13 +600,7 @@ export const App: React.FC = () => {
             showOutline={showOutline}
             onToggleOutline={() => setShowOutline((v) => !v)}
             onInsertSnippet={insertSnippetAtCursor}
-            onImportMarkdown={handleImportMarkdown}
-            onImportDocx={handleImportDocx}
-            onQuickUploadImage={async (file) => {
-              const asset = await uploadMediaFile(file);
-              setMediaAssets(await listMediaAssets());
-              insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
-            }}
+            onInsertFootnote={handleInsertFootnote}
           />
           <div className="editor-body">
             {showOutline && (
@@ -680,7 +626,7 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        <BookPreview project={project} mediaAssets={mediaAssets} />
+        <BookPreview project={project} includeToc={includeToc} mediaAssets={mediaAssets} />
       </main>
 
       <footer className="statusbar">
@@ -693,7 +639,7 @@ export const App: React.FC = () => {
         </span>
         {docStats.missingFonts > 0 && (
           <span style={{ color: '#dc2626', fontWeight: 600 }}>
-            ⚠ {docStats.missingFonts} فونت مورد نیاز پریست بارگذاری نشده (تب فونت)
+            ⚠ {docStats.missingFonts} فونت مورد نیاز پریست بارگذاری نشده (تنظیمات ← فونت‌ها)
           </span>
         )}
       </footer>
