@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BookOpen, Download, FolderInput, Plus, Trash2 } from 'lucide-react';
+import { Archive, BookOpen, Download, FileText, FolderInput, Plus, Trash2 } from 'lucide-react';
 import type {
   BookProject,
   BookStyleConfig,
@@ -30,6 +30,7 @@ import { deleteMediaAsset, listMediaAssets, uploadMediaFile } from './services/m
 import { createDefaultProject } from './data/defaultProject';
 import { runPreflightChecks } from './engine/preflight';
 import { compileProjectToDocx } from './engine/docxCompiler';
+import { exportProjectToPdf } from './engine/pdfExporter';
 import { exportProjectZip, importProjectZip } from './services/projectArchive';
 import { parseFrontmatter } from './engine/mathAndFrontmatter';
 import { BUILTIN_PRESETS } from './presets';
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
   const [referenceTemplate, setReferenceTemplate] = useState<ReferenceTemplateAsset | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
   const editorRef = useRef<MarkdownEditorHandle>(null);
@@ -188,6 +190,20 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleExportPdf = async () => {
+    try {
+      setExportingPdf(true);
+      setStatusMsg('در حال آماده‌سازی خروجی PDF برداری...');
+      await exportProjectToPdf(project, mediaAssets, uploadedFonts);
+      setStatusMsg('پنجره ذخیره PDF باز شد (گزینه Save as PDF را انتخاب کنید).');
+    } catch (err) {
+      console.error(err);
+      setStatusMsg('خطا در ساخت خروجی PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const handleExportZip = async () => {
     const blob = await exportProjectZip(project);
     downloadBlob(blob, `${project.name || 'md-book'}.mdbook.zip`);
@@ -291,6 +307,17 @@ export const App: React.FC = () => {
           <button type="button" className="btn" onClick={handleExportZip}>
             <Archive size={15} />
             <span>بکاپ ZIP</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={exportingPdf}
+            onClick={handleExportPdf}
+            title="خروجی PDF برداری با فونت‌های آپلودشده و ابعاد دقیق صفحه"
+          >
+            <FileText size={15} />
+            <span>{exportingPdf ? 'در حال آماده‌سازی...' : 'خروجی PDF'}</span>
           </button>
 
           <button
