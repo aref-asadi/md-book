@@ -14,7 +14,7 @@ interface BookPreviewProps {
 }
 
 export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }) => {
-  const { style, cover } = project;
+  const { style, cover, frontMatter } = project;
   const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -78,6 +78,12 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
   const paddingInner = `${Math.round(style.page.marginsMm.inner * 1.4)}px`;
   const paddingOuter = `${Math.round(style.page.marginsMm.outer * 1.4)}px`;
 
+  const hasFrontMatter = Boolean(
+    frontMatter?.copyrightText?.trim() ||
+      frontMatter?.dedication?.trim() ||
+      frontMatter?.abstract?.trim()
+  );
+
   return (
     <div className="preview-pane">
       {cover.enabled && (
@@ -108,6 +114,54 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             <p style={{ fontSize: '11pt', color: '#64748b', marginTop: 32 }}>
               {[cover.publisher, cover.year].filter(Boolean).join(' — ')}
             </p>
+          )}
+        </div>
+      )}
+
+      {hasFrontMatter && (
+        <div
+          className="book-sheet"
+          dir={style.direction}
+          style={{
+            fontFamily: `"${style.fonts.body}", "Vazirmatn", serif`,
+            fontSize: `${Math.max(10, style.body.fontSizePt - 1)}pt`,
+            lineHeight: style.body.lineSpacing,
+            paddingTop,
+            paddingBottom,
+            paddingInlineStart: paddingInner,
+            paddingInlineEnd: paddingOuter,
+          }}
+        >
+          {frontMatter?.copyrightText?.trim() && (
+            <div style={{ marginBottom: 20, color: '#475569', whiteSpace: 'pre-line' }}>
+              {frontMatter.copyrightText}
+            </div>
+          )}
+          {frontMatter?.dedication?.trim() && (
+            <div
+              style={{
+                textAlign: 'center',
+                fontStyle: 'italic',
+                margin: '32px 0',
+                fontSize: `${style.body.fontSizePt + 1}pt`,
+              }}
+            >
+              {frontMatter.dedication}
+            </div>
+          )}
+          {frontMatter?.abstract?.trim() && (
+            <div>
+              <h2 style={{ textAlign: 'center', marginBottom: 10 }}>
+                {style.language === 'fa' ? 'چکیده' : 'Abstract'}
+              </h2>
+              <p style={{ textAlign: 'justify' }}>{frontMatter.abstract}</p>
+              {frontMatter.keywords?.trim() && (
+                <p>
+                  <strong>{style.language === 'fa' ? 'کلیدواژه‌ها: ' : 'Keywords: '}</strong>
+                  {frontMatter.keywords}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}
