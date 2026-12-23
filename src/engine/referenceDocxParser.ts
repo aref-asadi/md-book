@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { BookStyleConfig } from '../types/book';
+import type { Alignment, BookStyleConfig } from '../types/book';
 
 const twipsToMm = (twips: number): number => Math.round((twips / 56.6929133858) * 10) / 10;
 const twipsToPt = (twips: number): number => Math.round((twips / 20) * 10) / 10;
@@ -50,16 +50,62 @@ function bump<T>(freq: Map<T, number>, key: T, weight = 1) {
   freq.set(key, (freq.get(key) ?? 0) + weight);
 }
 
+function normalizeHexColor(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.replace(/^#/, '').trim().toUpperCase();
+  if (/^[0-9A-F]{6}$/.test(clean) && clean !== '000000' && clean !== 'AUTO') {
+    return clean;
+  }
+  return undefined;
+}
+
+function mapWordAlignment(jc: string | null): Alignment | null {
+  if (!jc) return null;
+  const val = jc.toLowerCase();
+  if (val === 'center') return 'center';
+  if (val === 'both' || val === 'distribute') return 'both';
+  if (val === 'left' || val === 'start') return 'left';
+  if (val === 'right' || val === 'end') return 'right';
+  return null;
+}
+
+export interface DocxStyleInspectionReport {
+  widthMm: number;
+  heightMm: number;
+  margins: {
+    top: number;
+    bottom: number;
+    inner: number;
+    outer: number;
+  };
+  mirrorMargins: boolean;
+  evenAndOddHeaders: boolean;
+  bodyFont: string;
+  bodySizePt: number;
+  latinFallback?: string;
+  headingFont: string;
+  headingSizesPt: { h1: number; h2: number; h3: number; h4: number };
+  headingColorHex?: string;
+  lineSpacing: number;
+  firstLineIndentMm: number;
+  spaceAfterPt: number;
+  footnoteFont: string;
+  footnoteSizePt: number;
+  declaredFonts: string[];
+  themeColors: Record<string, string>;
+}
+
 export interface ParsedReferenceDocxResult {
   mergedStyle: BookStyleConfig;
   extractedSummary: string[];
+  report: DocxStyleInspectionReport;
 }
 
 /**
- * Deeply inspects an uploaded Reference `.docx` archive (`settings.xml`, `styles.xml`,
- * and actual paragraphs/runs in `document.xml`) so even Word files that apply direct
- * formatting instead of modifying the `Normal` style yield accurate page size, margins,
- * fonts, font sizes, line spacing, and indentation.
+ * Deeply inspects an uploaded Reference `.docx` archive (`settings.xml`, `theme1.xml`,
+ * `fontTable.xml`, `styles.xml`, and actual paragraphs/runs in `document.xml`) so even
+ * Word files with direct formatting yield accurate page size, margins, fonts, sizes,
+ * colors, line spacing, and indentation.
  */
 export async function applyReferenceDocxToStyle(
   buffer: ArrayBuffer,
@@ -69,8 +115,37 @@ export async function applyReferenceDocxToStyle(
   const parser = new DOMParser();
   const next: BookStyleConfig = structuredClone(baseStyle);
   const summary: string[] = [];
+  const themeColors: Record<string, string> = {};
+  const declaredFontsSet = new Set<string>();
 
-  // 1. Parse word/settings.xml (mirrorMargins)
+  // 1. Parse word/theme/theme1.xml (theme color palette & major/minor fonts)
+  const themeXml = await zip.file('word/theme/theme1.xml')?.async('string');
+  if (themeXml) {
+    const themeDom = parser.parseFromString(themeXml, 'application/xml');
+    const colorKeys = ['dk1', 'dk2', 'accent1', 'accent2', 'accent3'];
+    for (const key of colorKeys) {
+      const el = findFirstByLocalName(themeDom, key);
+      if (!el) continue;
+      const srgb = findFirstByLocalName(el, 'srgbClr');
+      const sys = findFirstByLocalName(el, 'sysClr');
+      const val = srgb?.getAttribute('val') ?? sys?.getAttribute('lastClr');
+      const hex = normalizeHexColor(val ?? null);
+      if (hex) themeColors[key] = hex;
+    }
+  }
+
+  // 2. Parse word/fontTable.xml (all font families declared in the document)
+  const fontTableXml = await zip.file('word/fontTable.xml')?.async('string');
+  if (fontTableXml) {
+    const fontDom = parser.parseFromString(fontTableXml, 'application/xml');
+    const fontEls = findAllByLocalName(fontDom, 'font');
+    for (const f of fontEls) {
+      const name = getAttr(f, 'name')?.trim();
+      if (name) declaredFontsSet.add(name);
+    }
+  }
+
+  // 3. Parse word/settings.xml (mirrorMargins, evenAndOddHeaders)
   const settingsXml = await zip.file('word/settings.xml')?.async('string');
   if (settingsXml) {
     const settingsDoc = parser.parseFromString(settingsXml, 'application/xml');
@@ -82,9 +157,14 @@ export async function applyReferenceDocxToStyle(
         summary.push('حاشیه آینه‌ای فعال');
       }
     }
+    const evenOddEl = findFirstByLocalName(settingsDoc, 'evenAndOddHeaders');
+    if (evenOddEl) {
+      const val = getAttr(evenOddEl, 'val');
+      next.editorial.evenAndOddHeaders = val !== '0' && val !== 'false';
+    }
   }
 
-  // 2. Parse word/styles.xml (docDefaults, Normal, Heading1..4, FootnoteText)
+  // 4. Parse word/styles.xml (docDefaults, Normal, Heading1..4, FootnoteText, Caption)
   const stylesXml = await zip.file('word/styles.xml')?.async('string');
   let styleBodyFontFound = false;
   let styleBodySizeFound = false;
@@ -101,9 +181,21 @@ export async function applyReferenceDocxToStyle(
       const asciiFont = getAttr(rFonts, 'ascii') ?? getAttr(rFonts, 'hAnsi');
       const szCs = getNumericAttr(rPr ? findFirstByLocalName(rPr, 'szCs') : null, 'val');
       const sz = getNumericAttr(rPr ? findFirstByLocalName(rPr, 'sz') : null, 'val');
+      const colorEl = rPr ? findFirstByLocalName(rPr, 'color') : null;
+      const themeColorKey = getAttr(colorEl, 'themeColor');
+      const colorHex =
+        normalizeHexColor(getAttr(colorEl, 'val')) ??
+        (themeColorKey ? themeColors[themeColorKey] : undefined);
+      const boldEl = rPr ? findFirstByLocalName(rPr, 'b') : null;
+      const boldCsEl = rPr ? findFirstByLocalName(rPr, 'bCs') : null;
+      const italicEl = rPr ? findFirstByLocalName(rPr, 'i') : null;
+
       return {
         primaryFont: next.direction === 'rtl' ? csFont ?? asciiFont : asciiFont ?? csFont,
         latinFont: asciiFont,
+        colorHex,
+        bold: boldEl || boldCsEl ? getAttr(boldEl ?? boldCsEl, 'val') !== '0' : undefined,
+        italic: italicEl ? getAttr(italicEl, 'val') !== '0' : undefined,
         sizePt:
           next.direction === 'rtl'
             ? szCs !== null
@@ -163,6 +255,9 @@ export async function applyReferenceDocxToStyle(
           const ind = findFirstByLocalName(pPr, 'ind');
           const firstLine = getNumericAttr(ind, 'firstLine');
           if (firstLine !== null) next.body.firstLineIndentMm = twipsToMm(firstLine);
+
+          const jc = mapWordAlignment(getAttr(findFirstByLocalName(pPr, 'jc'), 'val'));
+          if (jc) next.body.alignment = jc;
         }
       }
 
@@ -175,8 +270,20 @@ export async function applyReferenceDocxToStyle(
           next.fonts.heading = info.primaryFont;
           styleHeadingFontFound = true;
         }
-        if (info.sizePt) {
-          next.headings[lvl].fontSizePt = info.sizePt;
+        if (info.sizePt) next.headings[lvl].fontSizePt = info.sizePt;
+        if (info.colorHex) next.headings[lvl].colorHex = info.colorHex;
+        if (info.bold !== undefined) next.headings[lvl].bold = info.bold;
+        if (info.italic !== undefined) next.headings[lvl].italic = info.italic;
+
+        const pPr = findFirstByLocalName(st, 'pPr');
+        if (pPr) {
+          const jc = mapWordAlignment(getAttr(findFirstByLocalName(pPr, 'jc'), 'val'));
+          if (jc) next.headings[lvl].alignment = jc;
+          const spacing = findFirstByLocalName(pPr, 'spacing');
+          const before = getNumericAttr(spacing, 'before');
+          const after = getNumericAttr(spacing, 'after');
+          if (before !== null) next.headings[lvl].spaceBeforePt = twipsToPt(before);
+          if (after !== null) next.headings[lvl].spaceAfterPt = twipsToPt(after);
         }
       }
 
@@ -185,15 +292,21 @@ export async function applyReferenceDocxToStyle(
         if (info.primaryFont) next.fonts.footnote = info.primaryFont;
         if (info.sizePt) next.citations.footnoteFontSizePt = info.sizePt;
       }
+
+      if (id === 'caption' || nameVal === 'caption') {
+        const info = extractRunInfo(st);
+        if (info.primaryFont) next.fonts.caption = info.primaryFont;
+        if (info.sizePt) next.captionFontSizePt = info.sizePt;
+      }
     }
   }
 
-  // 3. Deep scan word/document.xml for geometry (sectPr) AND actual run/paragraph formatting
+  // 5. Deep scan word/document.xml for geometry (sectPr) AND actual run/paragraph formatting
   const documentXml = await zip.file('word/document.xml')?.async('string');
   if (documentXml) {
     const docDom = parser.parseFromString(documentXml, 'application/xml');
 
-    // 3a. Page size & margins from the main body's sectPr
+    // 5a. Page size & margins from the main body's sectPr
     const sectPrs = findAllByLocalName(docDom, 'sectPr');
     const sectPr = sectPrs[sectPrs.length - 1];
     if (sectPr) {
@@ -233,19 +346,26 @@ export async function applyReferenceDocxToStyle(
           `حاشیه‌ها (${next.page.marginsMm.top}/${next.page.marginsMm.bottom}/${next.page.marginsMm.inner}/${next.page.marginsMm.outer}mm)`
         );
       }
+
+      const titlePg = findFirstByLocalName(sectPr, 'titlePg');
+      if (titlePg) {
+        const val = getAttr(titlePg, 'val');
+        next.editorial.differentFirstPage = val !== '0' && val !== 'false';
+      }
     }
 
-    // 3b. Direct paragraph & run frequency scan (first 300 paragraphs for fast client perf)
+    // 5b. Direct paragraph & run frequency scan (first 350 paragraphs)
     const bodyFontFreq = new Map<string, number>();
     const latinFontFreq = new Map<string, number>();
     const bodySizeFreq = new Map<number, number>();
     const headingFontFreq = new Map<string, number>();
     const h1SizeFreq = new Map<number, number>();
+    const headingColorFreq = new Map<string, number>();
     const lineSpacingFreq = new Map<number, number>();
     const firstLineIndentFreq = new Map<number, number>();
     const spaceAfterFreq = new Map<number, number>();
 
-    const paragraphs = findAllByLocalName(docDom, 'p').slice(0, 300);
+    const paragraphs = findAllByLocalName(docDom, 'p').slice(0, 350);
     for (const p of paragraphs) {
       const pPr = findFirstByLocalName(p, 'pPr');
       const pStyleEl = pPr ? findFirstByLocalName(pPr, 'pStyle') : null;
@@ -282,6 +402,11 @@ export async function applyReferenceDocxToStyle(
         const asciiFont = getAttr(rFonts, 'ascii') ?? getAttr(rFonts, 'hAnsi');
         const szCs = getNumericAttr(findFirstByLocalName(rPr, 'szCs'), 'val');
         const sz = getNumericAttr(findFirstByLocalName(rPr, 'sz'), 'val');
+        const colorEl = findFirstByLocalName(rPr, 'color');
+        const colorHex = normalizeHexColor(getAttr(colorEl, 'val'));
+
+        if (csFont) declaredFontsSet.add(csFont);
+        if (asciiFont) declaredFontsSet.add(asciiFont);
 
         const primaryFont = next.direction === 'rtl' ? csFont ?? asciiFont : asciiFont ?? csFont;
         const sizePt =
@@ -300,6 +425,7 @@ export async function applyReferenceDocxToStyle(
         if (isHeading) {
           if (primaryFont) bump(headingFontFreq, primaryFont, textLen);
           if (sizePt && sizePt >= 12 && sizePt <= 32) bump(h1SizeFreq, sizePt, textLen);
+          if (colorHex) bump(headingColorFreq, colorHex, textLen);
         } else {
           if (primaryFont) bump(bodyFontFreq, primaryFont, textLen);
           if (asciiFont && asciiFont !== primaryFont) bump(latinFontFreq, asciiFont, textLen);
@@ -313,11 +439,11 @@ export async function applyReferenceDocxToStyle(
     const dominantLatinFont = topKey(latinFontFreq);
     const dominantHeadingFont = topKey(headingFontFreq);
     const dominantH1Size = topKey(h1SizeFreq);
+    const dominantHeadingColor = topKey(headingColorFreq);
     const dominantLineSpacing = topKey(lineSpacingFreq);
     const dominantIndent = topKey(firstLineIndentFreq);
     const dominantSpaceAfter = topKey(spaceAfterFreq);
 
-    // Direct run formatting in document.xml overrides generic defaults when present
     if (dominantBodyFont && (!styleBodyFontFound || dominantBodyFont !== 'Calibri')) {
       next.fonts.body = dominantBodyFont;
       next.fonts.caption = dominantBodyFont;
@@ -335,6 +461,10 @@ export async function applyReferenceDocxToStyle(
     if (dominantH1Size) {
       next.headings.h1.fontSizePt = dominantH1Size;
     }
+    if (dominantHeadingColor && !next.headings.h1.colorHex) {
+      next.headings.h1.colorHex = dominantHeadingColor;
+      next.headings.h2.colorHex = dominantHeadingColor;
+    }
     if (dominantLineSpacing) {
       next.body.lineSpacing = dominantLineSpacing;
     }
@@ -350,8 +480,40 @@ export async function applyReferenceDocxToStyle(
   summary.push(`فونت تیتر: ${next.fonts.heading}`);
   summary.push(`فاصله خطوط: ${next.body.lineSpacing}`);
 
+  const report: DocxStyleInspectionReport = {
+    widthMm: next.page.widthMm,
+    heightMm: next.page.heightMm,
+    margins: {
+      top: next.page.marginsMm.top,
+      bottom: next.page.marginsMm.bottom,
+      inner: next.page.marginsMm.inner,
+      outer: next.page.marginsMm.outer,
+    },
+    mirrorMargins: next.page.mirrorMargins,
+    evenAndOddHeaders: next.editorial.evenAndOddHeaders,
+    bodyFont: next.fonts.body,
+    bodySizePt: next.body.fontSizePt,
+    latinFallback: next.fonts.latinFallback,
+    headingFont: next.fonts.heading,
+    headingSizesPt: {
+      h1: next.headings.h1.fontSizePt,
+      h2: next.headings.h2.fontSizePt,
+      h3: next.headings.h3.fontSizePt,
+      h4: next.headings.h4.fontSizePt,
+    },
+    headingColorHex: next.headings.h1.colorHex,
+    lineSpacing: next.body.lineSpacing,
+    firstLineIndentMm: next.body.firstLineIndentMm,
+    spaceAfterPt: next.body.spaceAfterPt,
+    footnoteFont: next.fonts.footnote,
+    footnoteSizePt: next.citations.footnoteFontSizePt,
+    declaredFonts: Array.from(declaredFontsSet).sort(),
+    themeColors,
+  };
+
   return {
     mergedStyle: next,
     extractedSummary: summary,
+    report,
   };
 }
