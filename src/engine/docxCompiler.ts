@@ -47,6 +47,7 @@ import {
   resolveTableCaptionsAndCrossRefs,
   type ParsedFootnote,
 } from './crossRefs';
+import { parseMarkdownDocument } from './markdownDocumentParser';
 
 type MdToken = ReturnType<MarkdownIt['parse']>[number];
 
@@ -100,10 +101,6 @@ function detectImageType(mimeType: string): 'png' | 'jpg' | 'gif' | 'bmp' {
   return 'jpg';
 }
 
-function stripFrontmatter(md: string): string {
-  return md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
-}
-
 function createTextRun(
   text: string,
   style: BookStyleConfig,
@@ -135,6 +132,11 @@ function createTextRun(
   });
 }
 
+/**
+ * Splits mixed RTL Persian & LTR Latin text cleanly into separate OpenXML runs
+ * without injecting destructive `\u200F` markers that break parenthesized English
+ * terms like `(A4)` or `(GDP per capita)`.
+ */
 function createBidiTextRuns(
   text: string,
   style: BookStyleConfig,
@@ -154,7 +156,10 @@ function createBidiTextRuns(
     return [createTextRun(text, style, opts)];
   }
 
-  const segments = text.split(/([A-Za-z][A-Za-z0-9._:/+-]*(?:\s+[A-Za-z0-9._:/+-]+)*)/g);
+  // Match either parenthesized Latin `(A4)` / `(GDP per capita)` or bare Latin phrases
+  const segments = text.split(
+    /(\([A-Za-z][A-Za-z0-9._:/+\-\s]*\)|[A-Za-z][A-Za-z0-9._:/+-]*(?:\s+[A-Za-z0-9._:/+-]+)*)/g
+  );
   const runs: TextRun[] = [];
   const latinSizePt =
     style.body.fontSizePt >= 13.5 && !opts?.sizePt
@@ -163,7 +168,7 @@ function createBidiTextRuns(
 
   for (const seg of segments) {
     if (!seg) continue;
-    const isLatinSegment = /^[A-Za-z]/.test(seg);
+    const isLatinSegment = /^\(?[A-Za-z]/.test(seg);
     if (isLatinSegment) {
       runs.push(
         createTextRun(seg, style, {
@@ -174,11 +179,52 @@ function createBidiTextRuns(
         })
       );
     } else {
-      const anchored = seg.replace(/\(/g, '\u200F(').replace(/\)/g, ')\u200F');
-      runs.push(createTextRun(anchored, style, opts));
+      runs.push(createTextRun(seg, style, opts));
     }
   }
 
+  return runs;
+}
+
+/**
+ * Splits code lines so embedded Persian comments/strings render in proper RTL order
+ * inside an LTR code block instead of appearing reversed.
+ */
+function createCodeLineRuns(line: string, style: BookStyleConfig): TextRun[] {
+  if (!/[\u0600-\u06FF]/.test(line)) {
+    return [
+      createTextRun(line || ' ', style, {
+        fontFamily: style.fonts.monospace,
+        sizePt: style.codeFontSizePt,
+        isCode: true,
+      }),
+    ];
+  }
+
+  const parts = line.split(/([\u0600-\u06FF][\u0600-\u06FF\u200C\s،؛؟.!0-9۰-۹]*)/g);
+  const runs: TextRun[] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    const isPersian = /[\u0600-\u06FF]/.test(part);
+    if (isPersian) {
+      runs.push(
+        new TextRun({
+          text: part,
+          font: makeFontSpec(style.fonts.body),
+          size: ptToHalfPoints(style.codeFontSizePt),
+          rightToLeft: true,
+        })
+      );
+    } else {
+      runs.push(
+        createTextRun(part, style, {
+          fontFamily: style.fonts.monospace,
+          sizePt: style.codeFontSizePt,
+          isCode: true,
+        })
+      );
+    }
+  }
   return runs;
 }
 
@@ -432,10 +478,11 @@ function buildHeadingParagraphs(
 }
 
 function buildHeaderFooter(
-  project: BookProject,
+  style: BookStyleConfig,
+  title: string,
+  author: string,
   kind: 'even' | 'odd'
 ): { header?: Header; footer?: Footer } {
-  const { style, cover } = project;
   const isRtl = style.direction === 'rtl';
   const hf = style.headerFooter;
   let header: Header | undefined;
@@ -449,8 +496,8 @@ function buildHeaderFooter(
       children.push(new SimpleField('STYLEREF "Heading 1"'));
     } else {
       let headerText = '';
-      if (mode === 'bookTitle') headerText = cover.title || project.name;
-      else if (mode === 'author') headerText = cover.author || '';
+      if (mode === 'bookTitle') headerText = title;
+      else if (mode === 'author') headerText = author;
       else if (mode === 'custom') headerText = hf.customHeaderText || '';
 
       if (headerText) {
@@ -491,6 +538,7 @@ function buildHeaderFooter(
   }
 
   if (hf.showPageNumbers && hf.pageNumberPosition !== 'headerOuter') {
+    const isOuter = hf.pageNumberPosition === 'footerOuter';
     const align =
       hf.pageNumberPosition === 'footerCenter'
         ? AlignmentType.CENTER
@@ -503,12 +551,17 @@ function buildHeaderFooter(
         new Paragraph({
           bidirectional: isRtl,
           alignment: align,
+          border: isOuter
+            ? {
+                top: { color: '7F7F7F', space: 2, style: BorderStyle.SINGLE, size: 4 },
+              }
+            : undefined,
           children: [
             new TextRun({
               children: [PageNumber.CURRENT],
               font: makeFontSpec(style.fonts.body),
-              size: ptToHalfPoints(Math.max(9, style.body.fontSizePt - 1.5)),
-              color: '475569',
+              size: ptToHalfPoints(Math.max(9.5, style.body.fontSizePt - 1.5)),
+              color: '334155',
             }),
           ],
         }),
@@ -519,10 +572,6 @@ function buildHeaderFooter(
   return { header, footer };
 }
 
-/**
- * Builds native Word caption runs with real `SEQ` fields so Word's
- * List of Tables (LOT) and List of Figures (LOF) auto-update with exact page numbers.
- */
 function buildSeqCaptionChildren(
   kind: 'table' | 'figure',
   style: BookStyleConfig,
@@ -557,9 +606,7 @@ function buildSeqCaptionChildren(
     );
   }
 
-  children.push(
-    new SimpleField(seqInstruction, formatNumber(fallbackNumber, style.numerals))
-  );
+  children.push(new SimpleField(seqInstruction, formatNumber(fallbackNumber, style.numerals)));
 
   if (captionText?.trim()) {
     children.push(
@@ -609,22 +656,29 @@ export async function compileProjectToDocx(
   mediaAssets: MediaAsset[],
   options: CompileOptions = { includeToc: true }
 ): Promise<Blob> {
-  const { style, cover, frontMatter, thesis } = project;
+  const { style } = project;
   const isRtl = style.direction === 'rtl';
   const mediaMap = new Map(mediaAssets.map((m) => [m.path, m]));
   const tableStyleVariant = style.tableStyle ?? 'grid';
 
-  // 1. Strip frontmatter, extract editorial blocks, resolve table captions & cross-refs,
-  //    then process citations & multi-paragraph footnotes
-  const rawBody = stripFrontmatter(project.markdown);
-  const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(rawBody);
+  // 1. Unified Markdown-First parser: YAML Frontmatter + structural blocks + embedded ```references
+  const parsedDoc = parseMarkdownDocument(project, options.includeToc ?? true);
+  const { cover, frontMatter, thesis, includeToc, lotMode, lofMode } = parsedDoc;
+
+  const combinedReferences = [project.bibtex?.trim(), parsedDoc.embeddedReferences?.trim()]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(
+    parsedDoc.bodyMarkdown
+  );
   const { markdown: crossRefMarkdown, tableCaptionsById } = resolveTableCaptionsAndCrossRefs(
     markdownWithTokens,
     style
   );
   const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
     crossRefMarkdown,
-    project.bibtex,
+    combinedReferences,
     style.citations.style,
     style.numerals
   );
@@ -658,7 +712,6 @@ export async function compileProjectToDocx(
   while (i < tokens.length) {
     const token = tokens[i];
 
-    // Check for table caption marker or editorial container block marker
     if (token.type === 'html_block') {
       const tcapMatch = token.content.match(/<!--\s*(MDBOOK_TCAP_\d+)\s*-->/);
       if (tcapMatch && tableCaptionsById.has(tcapMatch[1])) {
@@ -711,8 +764,17 @@ export async function compileProjectToDocx(
             new Paragraph({
               bidirectional: isRtl,
               alignment: AlignmentType.CENTER,
-              spacing: { before: ptToTwips(8), after: ptToTwips(4), line: 280 },
-              indent: { left: mmToTwips(14), right: mmToTwips(14) },
+              spacing: { before: ptToTwips(12), after: ptToTwips(4), line: 280 },
+              indent: {
+                left: mmToTwips(style.blockquoteIndentMm),
+                right: mmToTwips(style.blockquoteIndentMm),
+              },
+              border: {
+                top: { color: '0F4761', space: 8, style: BorderStyle.SINGLE, size: 4 },
+                bottom: !attribution
+                  ? { color: '0F4761', space: 8, style: BorderStyle.SINGLE, size: 4 }
+                  : undefined,
+              },
               children: createBidiTextRuns(quoteBody, style, {
                 sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
                 italics: true,
@@ -725,7 +787,14 @@ export async function compileProjectToDocx(
               new Paragraph({
                 bidirectional: isRtl,
                 alignment: AlignmentType.CENTER,
-                spacing: { after: ptToTwips(14) },
+                spacing: { after: ptToTwips(16) },
+                indent: {
+                  left: mmToTwips(style.blockquoteIndentMm),
+                  right: mmToTwips(style.blockquoteIndentMm),
+                },
+                border: {
+                  bottom: { color: '0F4761', space: 8, style: BorderStyle.SINGLE, size: 4 },
+                },
                 children: createBidiTextRuns(attribution, style, {
                   sizePt: Math.max(9, style.body.fontSizePt - 1),
                   bold: true,
@@ -745,12 +814,12 @@ export async function compileProjectToDocx(
               shading: { type: ShadingType.CLEAR, fill: 'F1F5F9', color: 'auto' },
               border: {
                 top: { color: '94A3B8', size: 6, style: BorderStyle.SINGLE },
-                right: isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
-                left: !isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
+                right: isRtl ? { color: '0F4761', size: 16, style: BorderStyle.SINGLE } : undefined,
+                left: !isRtl ? { color: '0F4761', size: 16, style: BorderStyle.SINGLE } : undefined,
               },
               children: [
                 createTextRun(
-                  blk.title || (style.language === 'fa' ? 'خلاصه ایده' : 'Key Idea'),
+                  blk.title || (style.language === 'fa' ? 'نکته کلیدی' : 'Key Note'),
                   style,
                   {
                     fontFamily: style.fonts.heading,
@@ -773,8 +842,8 @@ export async function compileProjectToDocx(
               shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
               border: {
                 bottom: { color: '94A3B8', size: 6, style: BorderStyle.SINGLE },
-                right: isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
-                left: !isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
+                right: isRtl ? { color: '0F4761', size: 16, style: BorderStyle.SINGLE } : undefined,
+                left: !isRtl ? { color: '0F4761', size: 16, style: BorderStyle.SINGLE } : undefined,
               },
               children: createBidiTextRuns(blk.body, style, {
                 sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
@@ -1018,13 +1087,7 @@ export async function compileProjectToDocx(
       const codeRuns: TextRun[] = [];
       lines.forEach((line, idx) => {
         if (idx > 0) codeRuns.push(new TextRun({ break: 1 }));
-        codeRuns.push(
-          createTextRun(line || ' ', style, {
-            fontFamily: style.fonts.monospace,
-            sizePt: style.codeFontSizePt,
-            isCode: true,
-          })
-        );
+        codeRuns.push(...createCodeLineRuns(line, style));
       });
 
       currentChunk.push(
@@ -1049,7 +1112,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // GFM Tables with 3 visual styles (grid / academic / darkHeader) & native SEQ caption
     if (token.type === 'table_open') {
       tableCount += 1;
       chapterTableCount += 1;
@@ -1264,7 +1326,7 @@ export async function compileProjectToDocx(
     });
   }
 
-  // 5. Build native OpenXML Footnotes map (supports multi-paragraph footnotes!)
+  // 5. Build native OpenXML Footnotes map (multi-paragraph supported)
   const footnotes: Record<number, { children: Paragraph[] }> = {};
   footnotesByLabel.forEach((fn) => {
     footnotes[fn.id] = {
@@ -1302,15 +1364,15 @@ export async function compileProjectToDocx(
     footer: mmToTwips(style.page.marginsMm.footerDistance),
   };
 
-  const bismillahMedia = thesis?.bismillahImagePath
+  const bismillahMedia = thesis.bismillahImagePath
     ? mediaMap.get(thesis.bismillahImagePath)
     : undefined;
-  const signatureMedia = thesis?.signatureImagePath
+  const signatureMedia = thesis.signatureImagePath
     ? mediaMap.get(thesis.signatureImagePath)
     : undefined;
 
-  // 6a. Optional Bismillah page (Thesis — supports uploaded calligraphy image or fallback text)
-  if (thesis?.enabled && thesis.includeBismillah) {
+  // 6a. Optional Bismillah page (no page number)
+  if (thesis.enabled && thesis.includeBismillah) {
     const bismillahChildren: Paragraph[] = [];
     if (bismillahMedia) {
       const aspect =
@@ -1355,7 +1417,7 @@ export async function compileProjectToDocx(
     });
   }
 
-  // 6b. Cover / Official Thesis Title Page
+  // 6b. Cover / Official Thesis Title Page (no page number)
   if (cover.enabled) {
     const coverChildren: Paragraph[] = [];
     const coverMedia = cover.coverImagePath ? mediaMap.get(cover.coverImagePath) : undefined;
@@ -1386,7 +1448,7 @@ export async function compileProjectToDocx(
         },
         children: coverChildren,
       });
-    } else if (thesis?.enabled) {
+    } else if (thesis.enabled) {
       if (coverMedia) {
         const logoPx = mmToPixels96Dpi(22);
         coverChildren.push(
@@ -1689,7 +1751,7 @@ export async function compileProjectToDocx(
   // 6c. Front Matter Section
   const frontMatterChildren: Array<Paragraph | Table | TableOfContents> = [];
 
-  if (thesis?.enabled && thesis.declarationText?.trim()) {
+  if (thesis.enabled && thesis.declarationText?.trim()) {
     frontMatterChildren.push(
       new Paragraph({
         bidirectional: isRtl,
@@ -1728,7 +1790,7 @@ export async function compileProjectToDocx(
     );
   }
 
-  if (thesis?.enabled && thesis.copyrightRulesText?.trim()) {
+  if (thesis.enabled && thesis.copyrightRulesText?.trim()) {
     frontMatterChildren.push(
       new Paragraph({
         bidirectional: isRtl,
@@ -1774,7 +1836,7 @@ export async function compileProjectToDocx(
     );
   }
 
-  if (frontMatter?.copyrightText?.trim()) {
+  if (frontMatter.copyrightText?.trim()) {
     frontMatterChildren.push(
       new Paragraph({
         bidirectional: isRtl,
@@ -1789,8 +1851,8 @@ export async function compileProjectToDocx(
     );
   }
 
-  if (frontMatter?.dedication?.trim() || (thesis?.enabled && thesis.acknowledgements?.trim())) {
-    if (frontMatter?.dedication?.trim()) {
+  if (frontMatter.dedication?.trim() || (thesis.enabled && thesis.acknowledgements?.trim())) {
+    if (frontMatter.dedication?.trim()) {
       frontMatterChildren.push(
         new Paragraph({
           bidirectional: isRtl,
@@ -1816,7 +1878,7 @@ export async function compileProjectToDocx(
       );
     }
 
-    if (thesis?.enabled && thesis.acknowledgements?.trim()) {
+    if (thesis.enabled && thesis.acknowledgements?.trim()) {
       frontMatterChildren.push(
         new Paragraph({
           bidirectional: isRtl,
@@ -1842,7 +1904,7 @@ export async function compileProjectToDocx(
     frontMatterChildren.push(new Paragraph({ children: [new PageBreak()] }));
   }
 
-  if (frontMatter?.abstract?.trim()) {
+  if (frontMatter.abstract?.trim()) {
     frontMatterChildren.push(
       new Paragraph({
         bidirectional: isRtl,
@@ -1888,7 +1950,7 @@ export async function compileProjectToDocx(
     frontMatterChildren.push(new Paragraph({ children: [new PageBreak()] }));
   }
 
-  const abbrRows = thesis?.enabled ? parseAbbreviations(thesis.abbreviations) : [];
+  const abbrRows = thesis.enabled ? parseAbbreviations(thesis.abbreviations) : [];
   if (abbrRows.length > 0) {
     frontMatterChildren.push(
       new Paragraph({
@@ -1953,9 +2015,13 @@ export async function compileProjectToDocx(
     );
   }
 
-  if (options.includeToc) {
+  if (includeToc) {
     const seqTableId = style.language === 'fa' ? 'جدول' : 'Table';
     const seqFigureId = style.language === 'fa' ? 'شکل' : 'Figure';
+    const shouldEmitLot =
+      lotMode === 'always' || (lotMode === 'auto' && tableCount > 0);
+    const shouldEmitLof =
+      lofMode === 'always' || (lofMode === 'auto' && figureCount > 0);
 
     frontMatterChildren.push(
       new Paragraph({
@@ -1977,7 +2043,7 @@ export async function compileProjectToDocx(
       })
     );
 
-    if (frontMatter?.tocColophon?.trim()) {
+    if (frontMatter.tocColophon?.trim()) {
       frontMatterChildren.push(
         new Paragraph({
           bidirectional: isRtl,
@@ -2000,7 +2066,7 @@ export async function compileProjectToDocx(
       );
     }
 
-    if (thesis?.enabled && thesis.includeListOfTables) {
+    if (shouldEmitLot) {
       frontMatterChildren.push(
         new Paragraph({ children: [new PageBreak()] }),
         new Paragraph({
@@ -2023,7 +2089,7 @@ export async function compileProjectToDocx(
       );
     }
 
-    if (thesis?.enabled && thesis.includeListOfFigures) {
+    if (shouldEmitLof) {
       frontMatterChildren.push(
         new Paragraph({ children: [new PageBreak()] }),
         new Paragraph({
@@ -2074,7 +2140,7 @@ export async function compileProjectToDocx(
                     new TextRun({
                       children: [PageNumber.CURRENT],
                       font: makeFontSpec(style.fonts.body),
-                      size: ptToHalfPoints(Math.max(9, style.body.fontSizePt - 1.5)),
+                      size: ptToHalfPoints(Math.max(9.5, style.body.fontSizePt - 1.5)),
                       color: '64748B',
                     }),
                   ],
@@ -2088,8 +2154,8 @@ export async function compileProjectToDocx(
   }
 
   // 6d. Main Body Sections
-  const oddHF = buildHeaderFooter(project, 'odd');
-  const evenHF = buildHeaderFooter(project, 'even');
+  const oddHF = buildHeaderFooter(style, cover.title || project.name, cover.author || '', 'odd');
+  const evenHF = buildHeaderFooter(style, cover.title || project.name, cover.author || '', 'even');
 
   chapterChunks.forEach((chunk, chunkIdx) => {
     const isFirstMainSection = chunkIdx === 0;
@@ -2127,13 +2193,13 @@ export async function compileProjectToDocx(
 
   // 6e. English Back-Matter Section (Thesis)
   const hasEnglishBackMatter = Boolean(
-    thesis?.enabled &&
+    thesis.enabled &&
       (thesis.englishAbstract?.trim() ||
         thesis.englishDeclaration?.trim() ||
         thesis.englishTitle?.trim())
   );
 
-  if (hasEnglishBackMatter && thesis) {
+  if (hasEnglishBackMatter) {
     const enChildren: Paragraph[] = [];
     const enFont = style.fonts.latinFallback || 'Times New Roman';
 

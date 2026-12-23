@@ -5,9 +5,10 @@ export interface EditorialBlockReplacement {
 }
 
 /**
- * Extracts `:::part`, `:::epigraph`, and `:::summary` fenced container blocks from Markdown
- * and replaces them with unique HTML comment placeholders so MarkdownIt doesn't mangle them.
- * Used uniformly by DOCX compiler, PDF exporter, and live BookPreview.
+ * Extracts universal editorial container blocks from Markdown:
+ * - `:::part` (Part divider page)
+ * - `:::quote` or `:::epigraph` (Centered highlight quote / chapter epigraph)
+ * - `:::callout` or `:::summary` (Shaded callout / summary box)
  */
 export function extractEditorialBlocks(markdown: string): {
   markdownWithTokens: string;
@@ -16,15 +17,21 @@ export function extractEditorialBlocks(markdown: string): {
   const blocks = new Map<string, EditorialBlockReplacement>();
   let idx = 0;
 
-  const containerRegex = /^:::(part|epigraph|summary)(?:[ \t]+([^\r\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$/gm;
+  const containerRegex =
+    /^:::(part|quote|epigraph|callout|summary)(?:[ \t]+([^\r\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$/gm;
 
   const markdownWithTokens = markdown.replace(
     containerRegex,
     (_full, rawKind: string, rawTitle: string | undefined, rawBody: string) => {
       const id = `MDBOOK_BLOCK_${++idx}`;
-      const kind = rawKind as EditorialBlockReplacement['kind'];
+      const normalizedKind: EditorialBlockReplacement['kind'] =
+        rawKind === 'part'
+          ? 'part'
+          : rawKind === 'quote' || rawKind === 'epigraph'
+            ? 'epigraph'
+            : 'summary';
       blocks.set(id, {
-        kind,
+        kind: normalizedKind,
         title: rawTitle?.trim() || undefined,
         body: rawBody.trim(),
       });
