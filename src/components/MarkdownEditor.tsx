@@ -14,6 +14,8 @@ import type { TextDirection } from '../types/book';
 
 export interface MarkdownEditorHandle {
   insertSnippet: (before: string, after?: string, placeholder?: string) => void;
+  /** Inserts `[^N]` at cursor without breaking the current line, and appends `[^N]: ` at the end of the document. */
+  insertFootnote: () => void;
   scrollToLine: (lineNumber: number) => void;
 }
 
@@ -76,6 +78,37 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         view.dispatch({
           changes: { from: sel.from, to: sel.to, insert: insertText },
           selection: { anchor: cursorPos },
+          scrollIntoView: true,
+        });
+        view.focus();
+      },
+      insertFootnote: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        const docText = view.state.doc.toString();
+        const existingNums = Array.from(docText.matchAll(/\[\^(\d+)\]/g)).map((m) =>
+          Number(m[1])
+        );
+        const nextNum = existingNums.length > 0 ? Math.max(...existingNums) + 1 : 1;
+        const marker = `[^${nextNum}]`;
+        const defPrefix = docText.endsWith('\n\n')
+          ? ''
+          : docText.endsWith('\n')
+            ? '\n'
+            : '\n\n';
+        const definition = `${defPrefix}[^${nextNum}]: متن پانوشت ${nextNum}\n`;
+
+        const sel = view.state.selection.main;
+        const docEnd = view.state.doc.length;
+
+        // Atomic dual change: insert inline reference at cursor (keeping the rest of the line intact!)
+        // and append the footnote definition cleanly at the end of the document.
+        view.dispatch({
+          changes: [
+            { from: sel.from, to: sel.to, insert: marker },
+            { from: docEnd, to: docEnd, insert: definition },
+          ],
+          selection: { anchor: sel.from + marker.length },
           scrollIntoView: true,
         });
         view.focus();
@@ -157,7 +190,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Sync external value changes (project switch, import MD/DOCX, ZIP restore)
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;
@@ -169,7 +201,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       }
     }, [value]);
 
-    // Sync direction & font changes live
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;

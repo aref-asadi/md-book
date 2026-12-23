@@ -9,9 +9,11 @@ import { formatNumber, normalizeTextSegment } from '../engine/orthography';
 import { renderMathInHtml } from '../engine/mathAndFrontmatter';
 import { extractEditorialBlocks, parseAbbreviations } from '../engine/editorialBlocks';
 import { resolveTableCaptionsAndCrossRefs } from '../engine/crossRefs';
+import { parseMarkdownDocument } from '../engine/markdownDocumentParser';
 
 interface BookPreviewProps {
   project: BookProject;
+  includeToc: boolean;
   mediaAssets: MediaAsset[];
 }
 
@@ -23,8 +25,8 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }) => {
-  const { style, cover, frontMatter, thesis } = project;
+export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, mediaAssets }) => {
+  const { style } = project;
   const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -42,18 +44,29 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
     };
   }, [mediaAssets]);
 
-  const { html, bibliographyHtml } = useMemo(() => {
+  const parsedDoc = useMemo(
+    () => parseMarkdownDocument(project, includeToc),
+    [project, includeToc]
+  );
+  const { cover, frontMatter, thesis } = parsedDoc;
+
+  const { html, bibliographyHtml, tocEntries } = useMemo(() => {
     const md = new MarkdownIt({ html: true, linkify: false }).use(footnotePlugin);
 
-    const rawBody = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
-    const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(rawBody);
+    const combinedRefs = [project.bibtex?.trim(), parsedDoc.embeddedReferences?.trim()]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(
+      parsedDoc.bodyMarkdown
+    );
     const { markdown: crossRefMd, tableCaptionsById } = resolveTableCaptionsAndCrossRefs(
       markdownWithTokens,
       style
     );
     const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
       crossRefMd,
-      project.bibtex,
+      combinedRefs,
       style.citations.style,
       style.numerals
     );
@@ -65,7 +78,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
 
     let rendered = renderMathInHtml(md.render(withBreaks));
 
-    // Inject custom editorial blocks (:::part, :::epigraph, :::summary)
+    // Inject universal editorial blocks (:::part, :::quote/epigraph, :::callout/summary)
     for (const [id, blk] of editorialBlocks.entries()) {
       let blockHtml = '';
       if (blk.kind === 'part') {
@@ -76,12 +89,12 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
         const attr = lines.length > 1 ? lines[lines.length - 1] : blk.title;
         blockHtml = `<div class="pv-epigraph"><p class="pv-epigraph-quote">${escapeHtml(quoteBody)}</p>${attr ? `<p class="pv-epigraph-attr">${escapeHtml(attr)}</p>` : ''}</div>`;
       } else if (blk.kind === 'summary') {
-        blockHtml = `<div class="pv-summary-box"><div class="pv-summary-title">${escapeHtml(blk.title || 'خلاصه ایده')}</div><p>${escapeHtml(blk.body)}</p></div>`;
+        blockHtml = `<div class="pv-summary-box"><div class="pv-summary-title">${escapeHtml(blk.title || 'نکته کلیدی')}</div><p>${escapeHtml(blk.body)}</p></div>`;
       }
       rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), blockHtml);
     }
 
-    // Inject explicit table captions in preview
+    // Inject explicit table captions
     let tblPreviewIdx = 0;
     for (const [id, meta] of tableCaptionsById.entries()) {
       tblPreviewIdx += 1;
@@ -90,18 +103,28 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), capHtml);
     }
 
-    // Apply auto-numbering on headings in live preview when enabled
-    if (style.editorial.autoNumberHeadings) {
-      const counters = [0, 0, 0, 0];
-      const sep = style.language === 'fa' ? '-' : '.';
-      rendered = rendered.replace(/<(h[1-4])>([\s\S]*?)<\/\1>/g, (_m, tag: string, inner: string) => {
-        const lvl = Number(tag.slice(1));
-        counters[lvl - 1] += 1;
-        for (let k = lvl; k < 4; k++) counters[k] = 0;
+    // Collect TOC entries & apply auto-numbering
+    const collectedToc: Array<{ level: number; text: string }> = [];
+    const counters = [0, 0, 0, 0];
+    const sep = style.language === 'fa' ? '-' : '.';
+
+    rendered = rendered.replace(/<(h[1-4])>([\s\S]*?)<\/\1>/g, (_m, tag: string, inner: string) => {
+      const lvl = Number(tag.slice(1));
+      counters[lvl - 1] += 1;
+      for (let k = lvl; k < 4; k++) counters[k] = 0;
+      const plain = inner.replace(/<[^>]+>/g, '').trim();
+      if (lvl <= 3) {
+        const prefixStr = style.editorial.autoNumberHeadings
+          ? `${counters.slice(0, lvl).map((n) => formatNumber(n, style.numerals)).join(sep)}. `
+          : '';
+        collectedToc.push({ level: lvl, text: `${prefixStr}${plain}` });
+      }
+      if (style.editorial.autoNumberHeadings) {
         const nums = counters.slice(0, lvl).map((n) => formatNumber(n, style.numerals));
         return `<${tag}><span class="pv-hnum">${nums.join(sep)}. </span>${inner}</${tag}>`;
-      });
-    }
+      }
+      return `<${tag}>${inner}</${tag}>`;
+    });
 
     for (const [path, url] of Object.entries(resolvedUrls)) {
       rendered = rendered.split(`src="${path}"`).join(`src="${url}"`);
@@ -126,27 +149,28 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
         ? `<div class="pagebreak-marker"><span>بخش منابع</span></div><h1>${escapeHtml(style.citations.bibliographyHeading)}</h1>${bibItems}`
         : '';
 
-    return { html: rendered, bibliographyHtml: bibSection };
-  }, [project.markdown, project.bibtex, style, resolvedUrls]);
+    return { html: rendered, bibliographyHtml: bibSection, tocEntries: collectedToc };
+  }, [parsedDoc, project.bibtex, style, resolvedUrls]);
 
   const sheetWidthPx = Math.round(Math.min(700, Math.max(360, style.page.widthMm * 3.15)));
   const sheetMinHeightPx = Math.round(sheetWidthPx * (style.page.heightMm / style.page.widthMm));
   const coverUrl = cover.coverImagePath ? resolvedUrls[cover.coverImagePath] : null;
-  const bismillahUrl = thesis?.bismillahImagePath ? resolvedUrls[thesis.bismillahImagePath] : null;
-  const signatureUrl = thesis?.signatureImagePath ? resolvedUrls[thesis.signatureImagePath] : null;
+  const bismillahUrl = thesis.bismillahImagePath ? resolvedUrls[thesis.bismillahImagePath] : null;
+  const signatureUrl = thesis.signatureImagePath ? resolvedUrls[thesis.signatureImagePath] : null;
 
   const paddingTop = `${Math.round(style.page.marginsMm.top * 1.45)}px`;
   const paddingBottom = `${Math.round(style.page.marginsMm.bottom * 1.45)}px`;
   const paddingInner = `${Math.round(style.page.marginsMm.inner * 1.45)}px`;
   const paddingOuter = `${Math.round(style.page.marginsMm.outer * 1.45)}px`;
 
-  const abbrRows = thesis?.enabled ? parseAbbreviations(thesis.abbreviations) : [];
+  const abbrRows = thesis.enabled ? parseAbbreviations(thesis.abbreviations) : [];
   const hasFrontMatter = Boolean(
-    frontMatter?.copyrightText?.trim() ||
-      frontMatter?.dedication?.trim() ||
-      frontMatter?.abstract?.trim() ||
-      frontMatter?.tocColophon?.trim() ||
-      (thesis?.enabled &&
+    frontMatter.copyrightText?.trim() ||
+      frontMatter.dedication?.trim() ||
+      frontMatter.abstract?.trim() ||
+      frontMatter.tocColophon?.trim() ||
+      (parsedDoc.includeToc && tocEntries.length > 0) ||
+      (thesis.enabled &&
         (thesis.declarationText?.trim() ||
           thesis.copyrightRulesText?.trim() ||
           thesis.acknowledgements?.trim() ||
@@ -154,7 +178,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
   );
 
   const hasEnglishBack = Boolean(
-    thesis?.enabled &&
+    thesis.enabled &&
       (thesis.englishAbstract?.trim() ||
         thesis.englishDeclaration?.trim() ||
         thesis.englishTitle?.trim())
@@ -208,6 +232,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
       font-size: ${style.headings.h2.fontSizePt}pt;
       text-align: ${style.headings.h2.alignment === 'both' ? 'justify' : style.headings.h2.alignment};
+      font-weight: ${style.headings.h2.bold ? 700 : 400};
       ${style.headings.h2.colorHex ? `color: #${style.headings.h2.colorHex};` : ''}
       margin-top: ${style.headings.h2.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h2.spaceAfterPt}pt;
@@ -223,6 +248,8 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
     .pv-scoped h4 {
       font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
       font-size: ${style.headings.h4.fontSizePt}pt;
+      font-style: ${style.headings.h4.italic ? 'italic' : 'normal'};
+      ${style.headings.h4.colorHex ? `color: #${style.headings.h4.colorHex};` : ''}
       margin-top: ${style.headings.h4.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h4.spaceAfterPt}pt;
     }
@@ -236,7 +263,11 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       color: #1e293b;
     }
     ${tableVariantCss}
-    .pv-scoped pre { font-size: ${style.codeFontSizePt}pt; font-family: "${style.fonts.monospace}", monospace; }
+    .pv-scoped pre {
+      font-size: ${style.codeFontSizePt}pt;
+      font-family: "${style.fonts.monospace}", monospace;
+      unicode-bidi: plaintext;
+    }
     .pv-scoped .footnotes {
       margin-top: 24px;
       padding-top: 8px;
@@ -266,7 +297,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
         </span>
       </div>
 
-      {thesis?.enabled && thesis.includeBismillah && (
+      {thesis.enabled && thesis.includeBismillah && (
         <div
           className="book-sheet cover-sheet"
           dir="rtl"
@@ -276,6 +307,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             fontFamily: `"${style.fonts.heading}", "Vazirmatn", serif`,
           }}
         >
+          <div className="sheet-footer-tag">صفحه بسم‌الله (بدون شماره صفحه)</div>
           {bismillahUrl ? (
             <img
               src={bismillahUrl}
@@ -299,13 +331,16 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             fontFamily: `"${style.fonts.heading}", "${style.fonts.body}", sans-serif`,
           }}
         >
+          {!(cover.fullImageOnly && coverUrl) && (
+            <div className="sheet-footer-tag">صفحه جلد / عنوان (بدون شماره صفحه)</div>
+          )}
           {cover.fullImageOnly && coverUrl ? (
             <img
               src={coverUrl}
               alt="جلد کتاب"
               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
-          ) : thesis?.enabled ? (
+          ) : thesis.enabled ? (
             <>
               {coverUrl && (
                 <img
@@ -392,7 +427,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
             paddingInlineEnd: paddingOuter,
           }}
         >
-          {thesis?.enabled && thesis.declarationText?.trim() && (
+          {thesis.enabled && thesis.declarationText?.trim() && (
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>اظهارنامه دانشجو</h3>
               <p style={{ textIndent: 0 }}>{thesis.declarationText}</p>
@@ -407,7 +442,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
               )}
             </div>
           )}
-          {thesis?.enabled && thesis.copyrightRulesText?.trim() && (
+          {thesis.enabled && thesis.copyrightRulesText?.trim() && (
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>حق چاپ، نشر و مالکیت معنوی</h3>
               <p style={{ textIndent: 0, whiteSpace: 'pre-line' }}>{thesis.copyrightRulesText}</p>
@@ -422,23 +457,23 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
               )}
             </div>
           )}
-          {frontMatter?.copyrightText?.trim() && (
+          {frontMatter.copyrightText?.trim() && (
             <div style={{ marginBottom: 20, color: '#475569', whiteSpace: 'pre-line' }}>
               {frontMatter.copyrightText}
             </div>
           )}
-          {frontMatter?.dedication?.trim() && (
+          {frontMatter.dedication?.trim() && (
             <div style={{ textAlign: 'center', fontStyle: 'italic', margin: '24px 0' }}>
               {frontMatter.dedication}
             </div>
           )}
-          {thesis?.enabled && thesis.acknowledgements?.trim() && (
+          {thesis.enabled && thesis.acknowledgements?.trim() && (
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>سپاسگزاری</h3>
               <p style={{ textIndent: 0 }}>{thesis.acknowledgements}</p>
             </div>
           )}
-          {frontMatter?.abstract?.trim() && (
+          {frontMatter.abstract?.trim() && (
             <div style={{ marginBottom: 24 }}>
               <h2 style={{ textAlign: 'center', marginBottom: 10 }}>
                 {style.language === 'fa' ? 'چکیده' : 'Abstract'}
@@ -478,11 +513,27 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
               </table>
             </div>
           )}
-          {frontMatter?.tocColophon?.trim() && (
+          {parsedDoc.includeToc && tocEntries.length > 0 && (
+            <div className="pv-toc-box">
+              <h3 style={{ textAlign: 'center', marginBottom: 12 }}>
+                {style.language === 'fa' ? 'فهرست مطالب' : 'Table of Contents'}
+              </h3>
+              {tocEntries.map((entry, idx) => (
+                <div
+                  key={idx}
+                  className={`pv-toc-row pv-toc-l${entry.level}`}
+                >
+                  <span>{entry.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {frontMatter.tocColophon?.trim() && (
             <div
               style={{
                 borderTop: '1px solid #cbd5e1',
                 paddingTop: 12,
+                marginTop: 16,
                 textAlign: 'center',
                 fontSize: '9.5pt',
                 color: '#475569',
@@ -490,6 +541,11 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
               }}
             >
               {frontMatter.tocColophon}
+            </div>
+          )}
+          {style.headerFooter.frontMatterNumberFormat !== 'none' && (
+            <div className="sheet-page-num">
+              {style.headerFooter.frontMatterNumberFormat === 'persianAlpha' ? 'الف' : 'i'}
             </div>
           )}
         </div>
@@ -506,10 +562,20 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
           paddingInlineStart: paddingInner,
           paddingInlineEnd: paddingOuter,
         }}
-        dangerouslySetInnerHTML={{ __html: html + bibliographyHtml }}
-      />
+      >
+        <div dangerouslySetInnerHTML={{ __html: html + bibliographyHtml }} />
+        {style.headerFooter.showPageNumbers && (
+          <div
+            className={`sheet-page-num ${
+              style.headerFooter.pageNumberPosition === 'footerOuter' ? 'outer-ruled' : ''
+            }`}
+          >
+            {formatNumber(1, style.numerals)}
+          </div>
+        )}
+      </div>
 
-      {hasEnglishBack && thesis && (
+      {hasEnglishBack && (
         <div
           className="book-sheet"
           dir="ltr"
