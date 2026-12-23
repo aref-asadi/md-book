@@ -8,6 +8,8 @@ import {
   Image as ImageIcon,
   Layers,
   Plus,
+  RotateCcw,
+  Save,
   Trash2,
   Type,
   Upload,
@@ -36,8 +38,11 @@ interface InspectorSidebarProps {
   uploadedFonts: FontAsset[];
   mediaAssets: MediaAsset[];
   referenceTemplate: ReferenceTemplateAsset | null;
+  referenceExtractSummary: string[];
   preflightIssues: PreflightIssue[];
   onApplyPreset: (preset: TypographyPreset) => void;
+  onUpdateActivePreset: (preset: TypographyPreset) => Promise<void>;
+  onResetBuiltinPreset: (id: string) => Promise<void>;
   onSaveCustomPreset: (name: string) => void;
   onDeleteCustomPreset: (id: string) => Promise<void>;
   onUpdateStyle: (updater: (prev: BookStyleConfig) => BookStyleConfig) => void;
@@ -61,8 +66,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   uploadedFonts,
   mediaAssets,
   referenceTemplate,
+  referenceExtractSummary,
   preflightIssues,
   onApplyPreset,
+  onUpdateActivePreset,
+  onResetBuiltinPreset,
   onSaveCustomPreset,
   onDeleteCustomPreset,
   onUpdateStyle,
@@ -79,7 +87,9 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 }) => {
   const [tab, setTab] = useState<TabKey>('presets');
   const [customFontFamily, setCustomFontFamily] = useState('');
-  const [quickUploadTargetFamily, setQuickUploadTargetFamily] = useState<string | undefined>(undefined);
+  const [quickUploadTargetFamily, setQuickUploadTargetFamily] = useState<string | undefined>(
+    undefined
+  );
   const [newPresetName, setNewPresetName] = useState('');
 
   const [refKey, setRefKey] = useState('');
@@ -95,8 +105,24 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const refDocxInputRef = useRef<HTMLInputElement>(null);
   const bibFileInputRef = useRef<HTMLInputElement>(null);
 
-  const customPresetIds = new Set(customPresets.map((p) => p.id));
-  const allPresets = [...BUILTIN_PRESETS, ...customPresets];
+  // Merge user-saved overrides onto built-in presets, plus purely user-created presets
+  const builtinIds = useMemo(() => new Set(BUILTIN_PRESETS.map((p) => p.id)), []);
+  const overrideMap = useMemo(
+    () => new Map(customPresets.map((p) => [p.id, p])),
+    [customPresets]
+  );
+
+  const allPresets = useMemo(() => {
+    const mergedBuiltins = BUILTIN_PRESETS.map((bp) => overrideMap.get(bp.id) ?? bp);
+    const pureCustoms = customPresets.filter((cp) => !builtinIds.has(cp.id));
+    return [...mergedBuiltins, ...pureCustoms];
+  }, [customPresets, builtinIds, overrideMap]);
+
+  const activePresetObj = useMemo(
+    () => allPresets.find((p) => p.id === project.activePresetId) ?? allPresets[0],
+    [allPresets, project.activePresetId]
+  );
+
   const distinctFontFamilies = Array.from(
     new Set([
       ...uploadedFonts.map((f) => f.family),
@@ -202,36 +228,128 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
           <>
             <div className="panel-section">
               <h4>پریست‌های استاندارد و شخصی‌سازی‌شده</h4>
-              {allPresets.map((preset) => (
-                <div
-                  key={preset.id}
-                  className={`preset-card ${project.activePresetId === preset.id ? 'active' : ''}`}
-                  onClick={() => onApplyPreset(preset)}
-                >
-                  <div className="preset-card-title">
-                    <span>{preset.localizedName}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <span className="preset-badge">
-                        {preset.category === 'book' ? 'کتابی' : 'علمی'}
-                      </span>
-                      {customPresetIds.has(preset.id) && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          title="حذف پریست شخصی"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteCustomPreset(preset.id);
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
+              {allPresets.map((preset) => {
+                const isBuiltin = builtinIds.has(preset.id);
+                const isModifiedBuiltin = isBuiltin && overrideMap.has(preset.id);
+                const isPureCustom = !isBuiltin;
+                return (
+                  <div
+                    key={preset.id}
+                    className={`preset-card ${project.activePresetId === preset.id ? 'active' : ''}`}
+                    onClick={() => onApplyPreset(preset)}
+                  >
+                    <div className="preset-card-title">
+                      <span>{preset.localizedName}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {isModifiedBuiltin && (
+                          <span
+                            className="preset-badge"
+                            style={{ background: '#dbeafe', color: '#1d4ed8' }}
+                          >
+                            ویرایش‌شده
+                          </span>
+                        )}
+                        <span className="preset-badge">
+                          {preset.category === 'book' ? 'کتابی' : 'علمی'}
+                        </span>
+                        {isModifiedBuiltin && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            title="بازنشانی این پریست به حالت پیش‌فرض"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onResetBuiltinPreset(preset.id);
+                            }}
+                          >
+                            <RotateCcw size={12} />
+                          </button>
+                        )}
+                        {isPureCustom && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            title="حذف پریست شخصی"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteCustomPreset(preset.id);
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
                     </div>
+                    <p className="preset-card-desc">{preset.description}</p>
                   </div>
-                  <p className="preset-card-desc">{preset.description}</p>
-                </div>
-              ))}
+                );
+              })}
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() =>
+                  onUpdateActivePreset({
+                    ...activePresetObj,
+                    config: structuredClone(style),
+                  })
+                }
+              >
+                <Save size={14} />
+                <span>ذخیره تغییرات روی پریست فعلی ({activePresetObj.localizedName})</span>
+              </button>
+            </div>
+
+            <div className="panel-section">
+              <h4>قالب مرجع Word (استخراج خودکار استایل از .docx)</h4>
+              <p className="preset-card-desc">
+                فایل Word الگوی خود را آپلود کنید تا ابعاد صفحه، حاشیه‌ها، فونت‌ها و اندازه‌های آن بلافاصله روی پروژه اعمال شود.
+              </p>
+              {referenceTemplate ? (
+                <>
+                  <div className="list-item-card">
+                    <div>
+                      <FileCode2 size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 4 }} />
+                      <strong>{referenceTemplate.fileName}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={onDeleteReferenceTemplate}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                  {referenceExtractSummary.length > 0 && (
+                    <div
+                      className="issue-card"
+                      style={{ background: '#f0fdf4', borderColor: '#bbf7d0', color: '#166534' }}
+                    >
+                      <strong>استخراج‌شده از Word:</strong> {referenceExtractSummary.join(' • ')}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => refDocxInputRef.current?.click()}
+                >
+                  <Upload size={13} />
+                  <span>آپلود و استخراج از فایل Word (.docx)</span>
+                </button>
+              )}
+              <input
+                ref={refDocxInputRef}
+                type="file"
+                accept=".docx"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) await onUploadReferenceTemplate(file);
+                  e.target.value = '';
+                }}
+              />
             </div>
 
             <div className="panel-section">
@@ -649,49 +767,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             </div>
 
             <div className="panel-section">
-              <h4>قالب مرجع Word (اختیاری — Reference .docx)</h4>
-              <p className="preset-card-desc">
-                اگر فایل Word خام با تم یا استایل اختصاصی دارید، اینجا آپلود کنید تا در خروجی اعمال شود.
-              </p>
-              {referenceTemplate ? (
-                <div className="list-item-card">
-                  <div>
-                    <FileCode2 size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 4 }} />
-                    <strong>{referenceTemplate.fileName}</strong>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={onDeleteReferenceTemplate}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => refDocxInputRef.current?.click()}
-                >
-                  <Upload size={13} />
-                  <span>آپلود قالب مرجع (.docx)</span>
-                </button>
-              )}
-              <input
-                ref={refDocxInputRef}
-                type="file"
-                accept=".docx"
-                style={{ display: 'none' }}
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (file) await onUploadReferenceTemplate(file);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-
-            <div className="panel-section">
-              <h4>ذخیره به عنوان پریست شخصی</h4>
+              <h4>ذخیره به عنوان پریست جدید</h4>
               <div className="field-row">
                 <input
                   type="text"
@@ -708,7 +784,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     setNewPresetName('');
                   }}
                 >
-                  ذخیره پریست
+                  ذخیره کپی جدید
                 </button>
               </div>
             </div>
