@@ -18,9 +18,13 @@ export interface BibEntry {
 }
 
 /**
- * Converts a CSL-JSON array string into BibTeX format so users can import
- * `.json` reference libraries exported from Zotero, Mendeley, or JabRef.
+ * Returns true if the bibliography entry is written in Latin script (English/European)
+ * rather than Persian/Arabic, so it can be formatted and aligned LTR cleanly.
  */
+export function isLatinBibEntry(entry: BibEntry): boolean {
+  return !/[\u0600-\u06FF]/.test(`${entry.author} ${entry.title}`);
+}
+
 export function cslJsonToBibTeX(jsonText: string): string {
   const parsed = JSON.parse(jsonText);
   const items: Array<Record<string, unknown>> = Array.isArray(parsed) ? parsed : [parsed];
@@ -68,9 +72,6 @@ export function cslJsonToBibTeX(jsonText: string): string {
     .join('\n\n');
 }
 
-/**
- * Lightweight, zero-dependency BibTeX parser for browser use.
- */
 export function parseBibTeX(bibtex: string): BibEntry[] {
   const entries: BibEntry[] = [];
   if (!bibtex.trim()) return entries;
@@ -114,8 +115,9 @@ export function parseBibTeX(bibtex: string): BibEntry[] {
 
 function getPrimaryAuthorLastName(authorField: string): string {
   const firstAuthor = authorField.split(/\s+and\s+|\s+و\s+/i)[0].trim();
-  if (firstAuthor.includes(',')) {
-    return firstAuthor.split(',')[0].trim();
+  // Support both English `,` and Persian `،` in "Last, First" format
+  if (/[,،]/.test(firstAuthor)) {
+    return firstAuthor.split(/[,،]/)[0].trim();
   }
   const parts = firstAuthor.split(/\s+/);
   return parts[parts.length - 1] || firstAuthor;
@@ -140,7 +142,7 @@ export function formatInlineCitation(
       const idx = citedOrder.indexOf(key) + 1;
       const num = formatNumber(idx, numerals);
       if (style === 'vancouver') {
-        return locator ? `(${num}, ${locator})` : `(${num})`;
+        return locator ? `(${num}، ${locator})` : `(${num})`;
       }
       return locator ? `[${num}, ${locator}]` : `[${num}]`;
     }
@@ -199,25 +201,29 @@ export function formatBibliographyEntry(
   index: number,
   numerals: NumeralSystem
 ): string {
-  const year = formatNumber(entry.year, numerals);
-  const pages = entry.pages ? formatNumber(entry.pages, numerals) : '';
-  const vol = entry.volume ? formatNumber(entry.volume, numerals) : '';
+  // Always use Latin numerals & English labels for Latin/English bibliography entries
+  const latin = isLatinBibEntry(entry);
+  const effectiveNumerals: NumeralSystem = latin ? 'latin' : numerals;
+
+  const year = formatNumber(entry.year, effectiveNumerals);
+  const pages = entry.pages ? formatNumber(entry.pages, effectiveNumerals) : '';
+  const vol = entry.volume ? formatNumber(entry.volume, effectiveNumerals) : '';
 
   if (style === 'ieee') {
-    const num = formatNumber(index + 1, numerals);
+    const num = formatNumber(index + 1, effectiveNumerals);
     const venue = entry.journal ? `, ${entry.journal}` : entry.publisher ? `, ${entry.publisher}` : '';
     const pg = pages ? `, pp. ${pages}` : '';
     return `[${num}] ${entry.author}, "${entry.title}"${venue}${vol ? `, vol. ${vol}` : ''}${pg}, ${year}.`;
   }
 
   if (style === 'vancouver') {
-    const num = formatNumber(index + 1, numerals);
+    const num = formatNumber(index + 1, effectiveNumerals);
     const venue = entry.journal || entry.publisher || '';
     const details = [year, vol ? `;${vol}` : '', pages ? `:${pages}` : ''].join('');
     return `${num}. ${entry.author}. ${entry.title}. ${venue ? `${venue}. ` : ''}${details}.`;
   }
 
-  if (style === 'persian-academic' || style === 'persian-book') {
+  if (!latin && (style === 'persian-academic' || style === 'persian-book')) {
     const venue = entry.journal
       ? ` ${entry.journal}`
       : entry.publisher
@@ -228,14 +234,14 @@ export function formatBibliographyEntry(
     return `${entry.author} (${year}). ${entry.title}.${venue}${volStr}${pgStr}.`;
   }
 
-  // APA / Chicago default
+  // English / APA / Chicago formatting (also used for English entries inside Persian books)
   const venue = entry.journal
     ? ` ${entry.journal}`
     : entry.publisher
       ? ` ${entry.publisher}`
       : '';
   const volStr = vol ? `, ${vol}` : '';
-  const pgStr = pages ? `, ${pages}` : '';
+  const pgStr = pages ? `, pp. ${pages}` : '';
   const doiStr = entry.doi ? ` https://doi.org/${entry.doi}` : '';
   return `${entry.author} (${year}). ${entry.title}.${venue}${volStr}${pgStr}.${doiStr}`;
 }
@@ -246,10 +252,6 @@ export interface CitationProcessResult {
   missingKeys: string[];
 }
 
-/**
- * Replaces both parenthetical citations `[@key]` / `[@k1, p. 12; @k2]`
- * and narrative citations `@key` (when matching a known BibTeX key) in Markdown.
- */
 export function processCitationsInMarkdown(
   markdown: string,
   bibtex: string,
@@ -261,7 +263,6 @@ export function processCitationsInMarkdown(
   const citedOrder: string[] = [];
   const missingSet = new Set<string>();
 
-  // 1. Parenthetical citations: [@key1; @key2, p. 42]
   const citationGroupRegex =
     /\[(@[a-zA-Z0-9_:-]+(?:\s*,\s*[^;\]]+)?(?:\s*;\s*@[a-zA-Z0-9_:-]+(?:\s*,\s*[^;\]]+)?)*)\]/g;
 
@@ -285,7 +286,6 @@ export function processCitationsInMarkdown(
     return formatInlineCitation(items, entryMap, style, numerals, citedOrder);
   });
 
-  // 2. Narrative citations: `@key` preceded by start-of-line or whitespace (ignores emails like a@b.com)
   if (entryMap.size > 0) {
     processedMarkdown = processedMarkdown.replace(
       /(^|[\s(«])@([a-zA-Z0-9_:-]+)/gm,

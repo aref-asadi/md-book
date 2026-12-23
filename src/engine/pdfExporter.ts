@@ -2,7 +2,7 @@ import MarkdownIt from 'markdown-it';
 import footnotePlugin from 'markdown-it-footnote';
 import type { BookProject, FontAsset } from '../types/book';
 import type { MediaAsset } from '../storage/db';
-import { formatBibliographyEntry, processCitationsInMarkdown } from './citations';
+import { formatBibliographyEntry, isLatinBibEntry, processCitationsInMarkdown } from './citations';
 import { normalizeTextSegment } from './orthography';
 import { renderMathInHtml } from './mathAndFrontmatter';
 
@@ -26,11 +26,6 @@ function fontFormatToMime(fmt: FontAsset['format']): string {
   return 'font/ttf';
 }
 
-/**
- * Exports a crisp, vector-quality, unlimited-length PDF directly in the browser
- * with exact `@page` trim size, mirror margins, uploaded custom fonts (`@font-face`),
- * KaTeX math, Cover page, Front Matter, Footnotes, and Bibliography.
- */
 export async function exportProjectToPdf(
   project: BookProject,
   mediaAssets: MediaAsset[],
@@ -40,7 +35,6 @@ export async function exportProjectToPdf(
   const isRtl = style.direction === 'rtl';
   const tempObjectUrls: string[] = [];
 
-  // 1. Build @font-face rules for all persisted custom fonts
   const fontFaceRules = uploadedFonts
     .filter((f) => Boolean(f.buffer))
     .map((f) => {
@@ -55,7 +49,6 @@ export async function exportProjectToPdf(
     })
     .join('\n');
 
-  // 2. Build Object URLs for media assets
   const mediaUrlMap = new Map<string, string>();
   for (const m of mediaAssets) {
     const url = URL.createObjectURL(new Blob([m.buffer], { type: m.mimeType }));
@@ -63,7 +56,6 @@ export async function exportProjectToPdf(
     mediaUrlMap.set(m.path, url);
   }
 
-  // 3. Render Markdown body + citations + KaTeX math
   const md = new MarkdownIt({ html: true, linkify: true }).use(footnotePlugin);
   const rawBody = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
   const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
@@ -83,7 +75,6 @@ export async function exportProjectToPdf(
     bodyHtml = bodyHtml.split(`src="${path}"`).join(`src="${url}"`);
   }
 
-  // 4. Build Cover HTML
   const coverImgUrl = cover.coverImagePath ? mediaUrlMap.get(cover.coverImagePath) : undefined;
   const coverHtml = cover.enabled
     ? `<section class="cover-page">
@@ -99,7 +90,6 @@ export async function exportProjectToPdf(
       </section>`
     : '';
 
-  // 5. Build Front Matter HTML
   const frontMatterSections: string[] = [];
   if (frontMatter?.copyrightText?.trim()) {
     frontMatterSections.push(
@@ -125,24 +115,26 @@ export async function exportProjectToPdf(
     );
   }
 
-  // 6. Build Bibliography HTML
   const bibHtml =
     citedEntries.length > 0
       ? `<section class="bib-section">
           <h1>${escapeHtml(style.citations.bibliographyHeading)}</h1>
           ${citedEntries
             .map((entry, idx) => {
-              const text = normalizeTextSegment(
-                formatBibliographyEntry(entry, style.citations.style, idx, style.numerals),
-                style
+              const latin = isLatinBibEntry(entry);
+              const formatted = formatBibliographyEntry(
+                entry,
+                style.citations.style,
+                idx,
+                style.numerals
               );
-              return `<p class="bib-entry">${escapeHtml(text)}</p>`;
+              const text = latin ? formatted : normalizeTextSegment(formatted, style);
+              return `<p class="bib-entry ${latin ? 'bib-latin' : ''}" dir="${latin ? 'ltr' : style.direction}">${escapeHtml(text)}</p>`;
             })
             .join('\n')}
         </section>`
       : '';
 
-  // Collect loaded KaTeX stylesheet links from main document
   const katexLinks = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))
     .filter((el) => {
       const href = el.getAttribute('href') || '';
@@ -156,7 +148,12 @@ export async function exportProjectToPdf(
   const marginRight = isRtl ? style.page.marginsMm.inner : style.page.marginsMm.outer;
 
   const pageAlign = style.body.alignment === 'both' ? 'justify' : style.body.alignment;
-  const h1BreakRule = style.editorial.chapterStartsOnNewPage ? 'break-before: page; page-break-before: always;' : '';
+  const h1BreakRule = style.editorial.chapterStartsOnNewPage
+    ? 'break-before: page; page-break-before: always;'
+    : '';
+  const h1AfterBreakRule = style.editorial.chapterTitleOnSeparatePage
+    ? 'break-after: page; page-break-after: always; padding-top: 75mm;'
+    : 'break-after: avoid; page-break-after: avoid;';
   const fontStack = `"${style.fonts.body}", ${style.fonts.latinFallback ? `"${style.fonts.latinFallback}", ` : ''}"Vazirmatn", serif`;
   const headingFontStack = `"${style.fonts.heading}", ${fontStack}`;
 
@@ -246,16 +243,15 @@ export async function exportProjectToPdf(
 
     h1, h2, h3, h4 {
       font-family: ${headingFontStack};
-      break-after: avoid;
-      page-break-after: avoid;
     }
 
     .main-body h1 {
       font-size: ${style.headings.h1.fontSizePt}pt;
       text-align: ${style.headings.h1.alignment === 'both' ? 'justify' : style.headings.h1.alignment};
-      margin-top: ${style.headings.h1.spaceBeforePt}pt;
+      margin-top: ${style.editorial.chapterTitleOnSeparatePage ? 0 : style.headings.h1.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h1.spaceAfterPt}pt;
       ${h1BreakRule}
+      ${h1AfterBreakRule}
     }
     .main-body h1:first-child { break-before: auto; page-break-before: auto; }
 
@@ -264,6 +260,8 @@ export async function exportProjectToPdf(
       text-align: ${style.headings.h2.alignment === 'both' ? 'justify' : style.headings.h2.alignment};
       margin-top: ${style.headings.h2.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h2.spaceAfterPt}pt;
+      break-after: avoid;
+      page-break-after: avoid;
     }
 
     .main-body h3 {
@@ -271,12 +269,16 @@ export async function exportProjectToPdf(
       text-align: ${style.headings.h3.alignment === 'both' ? 'justify' : style.headings.h3.alignment};
       margin-top: ${style.headings.h3.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h3.spaceAfterPt}pt;
+      break-after: avoid;
+      page-break-after: avoid;
     }
 
     .main-body h4 {
       font-size: ${style.headings.h4.fontSizePt}pt;
       margin-top: ${style.headings.h4.spaceBeforePt}pt;
       margin-bottom: ${style.headings.h4.spaceAfterPt}pt;
+      break-after: avoid;
+      page-break-after: avoid;
     }
 
     table {
@@ -348,6 +350,11 @@ export async function exportProjectToPdf(
       text-indent: -${style.citations.hangingIndentMm}mm;
       margin-bottom: 5pt;
     }
+    .bib-latin {
+      text-align: left;
+      font-family: "${style.fonts.latinFallback || 'Times New Roman'}", serif;
+      font-size: ${Math.min(12, style.body.fontSizePt)}pt;
+    }
   </style>
 </head>
 <body>
@@ -360,7 +367,6 @@ export async function exportProjectToPdf(
 </body>
 </html>`;
 
-  // 7. Mount hidden iframe, wait for custom fonts & images, trigger native vector PDF print
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
