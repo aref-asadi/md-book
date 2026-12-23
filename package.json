@@ -1,7 +1,7 @@
 {
   "name": "md-book",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "description": "100% client-side Markdown-to-DOCX book & academic typesetting studio for GitHub Pages",
   "scripts": {
@@ -14,6 +14,7 @@
     "docx": "^9.5.1",
     "idb": "^8.0.2",
     "jszip": "^3.10.1",
+    "katex": "^0.16.21",
     "lucide-react": "^0.475.0",
     "markdown-it": "^14.1.0",
     "markdown-it-footnote": "^4.0.0",
@@ -21,6 +22,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.7",
     "@types/markdown-it": "^14.1.2",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",

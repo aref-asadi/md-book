@@ -13,6 +13,14 @@ export interface MediaAsset {
   buffer: ArrayBuffer;
 }
 
+export interface ReferenceTemplateAsset {
+  id: string;
+  fileName: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  buffer: ArrayBuffer;
+}
+
 interface MdBookDBSchema extends DBSchema {
   projects: {
     key: string;
@@ -32,10 +40,14 @@ interface MdBookDBSchema extends DBSchema {
     key: string;
     value: TypographyPreset;
   };
+  templates: {
+    key: string;
+    value: ReferenceTemplateAsset;
+  };
 }
 
 const DB_NAME = 'md-book-studio-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<MdBookDBSchema>> | null = null;
 
@@ -56,6 +68,9 @@ export function getDB(): Promise<IDBPDatabase<MdBookDBSchema>> {
         }
         if (!db.objectStoreNames.contains('custom_presets')) {
           db.createObjectStore('custom_presets', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('templates')) {
+          db.createObjectStore('templates', { keyPath: 'id' });
         }
       },
     });
@@ -100,4 +115,28 @@ export async function listCustomPresets(): Promise<TypographyPreset[]> {
 export async function deleteCustomPreset(id: string): Promise<void> {
   const db = await getDB();
   await db.delete('custom_presets', id);
+}
+
+export async function saveReferenceTemplate(file: File): Promise<ReferenceTemplateAsset> {
+  const buffer = await file.arrayBuffer();
+  const asset: ReferenceTemplateAsset = {
+    id: 'active-reference-docx',
+    fileName: file.name,
+    sizeBytes: file.size,
+    uploadedAt: new Date().toISOString(),
+    buffer,
+  };
+  const db = await getDB();
+  await db.put('templates', asset);
+  return asset;
+}
+
+export async function getReferenceTemplate(): Promise<ReferenceTemplateAsset | undefined> {
+  const db = await getDB();
+  return db.get('templates', 'active-reference-docx');
+}
+
+export async function deleteReferenceTemplate(): Promise<void> {
+  const db = await getDB();
+  await db.delete('templates', 'active-reference-docx');
 }

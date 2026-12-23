@@ -24,10 +24,18 @@ import {
   WidthType,
   type ISectionOptions,
 } from 'docx';
-import type { Alignment, BookProject, BookStyleConfig, HeadingLevelSpec, PageNumberFormat } from '../types/book';
-import type { MediaAsset } from '../storage/db';
+import type {
+  Alignment,
+  BookProject,
+  BookStyleConfig,
+  FontAsset,
+  HeadingLevelSpec,
+  PageNumberFormat,
+} from '../types/book';
+import type { MediaAsset, ReferenceTemplateAsset } from '../storage/db';
 import { formatNumber, normalizeTextSegment } from './orthography';
 import { formatBibliographyEntry, processCitationsInMarkdown } from './citations';
+import { postProcessDocxBlob } from './docxPostProcessor';
 
 // OpenXML unit conversions (see AGENTS.md)
 const mmToTwips = (mm: number): number => Math.round(mm * 56.6929133858);
@@ -35,12 +43,16 @@ const ptToTwips = (pt: number): number => Math.round(pt * 20);
 const ptToHalfPoints = (pt: number): number => Math.round(pt * 2);
 const mmToPixels96Dpi = (mm: number): number => Math.round((mm / 25.4) * 96);
 
-function mapAlignment(alignment: Alignment) {
+/**
+ * In Word OpenXML under `w:bidi`, physical `right` can be misinterpreted as trailing edge.
+ * Map logical alignment properly based on document direction.
+ */
+function mapAlignment(alignment: Alignment, isRtl: boolean) {
   switch (alignment) {
     case 'left':
-      return AlignmentType.LEFT;
+      return isRtl ? AlignmentType.END : AlignmentType.START;
     case 'right':
-      return AlignmentType.RIGHT;
+      return isRtl ? AlignmentType.START : AlignmentType.END;
     case 'center':
       return AlignmentType.CENTER;
     case 'both':
@@ -87,9 +99,6 @@ interface ParsedFootnote {
   text: string;
 }
 
-/**
- * Extracts `[^label]: text` definitions so we can build native OpenXML footnotes.
- */
 function extractFootnotes(markdown: string): {
   bodyMarkdown: string;
   footnotesByLabel: Map<string, ParsedFootnote>;
@@ -118,20 +127,28 @@ function createTextRun(
     italics?: boolean;
     color?: string;
     isCode?: boolean;
+    isMath?: boolean;
   }
 ): TextRun {
   const isRtl = style.direction === 'rtl';
-  const fontFamily = opts?.fontFamily ?? (opts?.isCode ? style.fonts.monospace : style.fonts.body);
-  const processed = opts?.isCode ? text : normalizeTextSegment(text, style);
+  const forceLtr = Boolean(opts?.isCode || opts?.isMath);
+  const fontFamily =
+    opts?.fontFamily ??
+    (opts?.isCode
+      ? style.fonts.monospace
+      : opts?.isMath
+        ? 'Cambria Math'
+        : style.fonts.body);
+  const processed = forceLtr ? text : normalizeTextSegment(text, style);
 
   return new TextRun({
     text: processed,
     font: makeFontSpec(fontFamily),
     size: ptToHalfPoints(opts?.sizePt ?? style.body.fontSizePt),
     bold: opts?.bold,
-    italics: opts?.italics,
+    italics: opts?.italics ?? Boolean(opts?.isMath),
     color: opts?.color,
-    rightToLeft: opts?.isCode ? false : isRtl,
+    rightToLeft: forceLtr ? false : isRtl,
   });
 }
 
@@ -165,8 +182,8 @@ function parseInlineRuns(
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
       runs.push(new TextRun({ break: 1 }));
     } else if (token.type === 'text') {
-      // Handle inline footnote refs `[^label]`
-      const parts = token.content.split(/(\[\^[^\]]+\])/g);
+      // Split by footnote refs `[^label]` and inline math `$expr$`
+      const parts = token.content.split(/(\[\^[^\]]+\]|(?<!\$)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\$))/g);
       for (const part of parts) {
         if (!part) continue;
         const fnMatch = part.match(/^\[\^([^\]]+)\]$/);
@@ -176,6 +193,16 @@ function parseInlineRuns(
             runs.push(new FootnoteReferenceRun(fn.id));
             continue;
           }
+        }
+        const mathMatch = part.match(/^\$([^$\n]+)\$$/);
+        if (mathMatch) {
+          runs.push(
+            createTextRun(mathMatch[1].trim(), style, {
+              sizePt: baseOpts?.sizePt ?? style.body.fontSizePt,
+              isMath: true,
+            })
+          );
+          continue;
         }
         runs.push(
           createTextRun(part, style, {
@@ -214,7 +241,6 @@ function buildHeadingParagraph(
           ? HeadingLevel.HEADING_3
           : HeadingLevel.HEADING_4;
 
-  // Update hierarchical counters
   counters[level - 1] += 1;
   for (let i = level; i < 4; i++) counters[i] = 0;
 
@@ -250,7 +276,7 @@ function buildHeadingParagraph(
   return new Paragraph({
     heading: headingEnum,
     bidirectional: isRtl,
-    alignment: mapAlignment(spec.alignment),
+    alignment: mapAlignment(spec.alignment, isRtl),
     pageBreakBefore: shouldBreak,
     keepNext: spec.keepNext,
     keepLines: spec.keepLines,
@@ -306,7 +332,7 @@ function buildHeaderFooter(
         children: [
           new Paragraph({
             bidirectional: isRtl,
-            alignment: kind === 'even' ? AlignmentType.LEFT : AlignmentType.RIGHT,
+            alignment: kind === 'even' ? AlignmentType.END : AlignmentType.START,
             border: {
               bottom: { color: 'CBD5E1', space: 4, style: BorderStyle.SINGLE, size: 4 },
             },
@@ -322,8 +348,8 @@ function buildHeaderFooter(
       hf.pageNumberPosition === 'footerCenter'
         ? AlignmentType.CENTER
         : kind === 'even'
-          ? AlignmentType.LEFT
-          : AlignmentType.RIGHT;
+          ? AlignmentType.END
+          : AlignmentType.START;
 
     footer = new Footer({
       children: [
@@ -348,6 +374,8 @@ function buildHeaderFooter(
 
 export interface CompileOptions {
   includeToc?: boolean;
+  uploadedFonts?: FontAsset[];
+  referenceTemplate?: ReferenceTemplateAsset | null;
 }
 
 export async function compileProjectToDocx(
@@ -425,10 +453,33 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Paragraph (check if standalone figure image)
+    // Paragraph (check for display math $$...$$ or standalone figure image)
     if (token.type === 'paragraph_open') {
       const inlineToken = tokens[i + 1];
+      const inlineText = inlineToken?.content?.trim() ?? '';
       const inlineChildren = inlineToken?.children ?? [];
+
+      // Display Math block $$...$$
+      if (inlineText.startsWith('$$') && inlineText.endsWith('$$') && inlineText.length > 4) {
+        const expr = inlineText.slice(2, -2).trim();
+        bodyChildren.push(
+          new Paragraph({
+            bidirectional: false,
+            alignment: AlignmentType.CENTER,
+            spacing: { before: ptToTwips(10), after: ptToTwips(10) },
+            shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
+            children: [
+              createTextRun(expr, style, {
+                sizePt: style.body.fontSizePt + 0.5,
+                isMath: true,
+              }),
+            ],
+          })
+        );
+        justAfterHeading = false;
+        i += 3;
+        continue;
+      }
 
       if (inlineChildren.length === 1 && inlineChildren[0].type === 'image') {
         const imgTok = inlineChildren[0];
@@ -491,7 +542,7 @@ export async function compileProjectToDocx(
       bodyChildren.push(
         new Paragraph({
           bidirectional: isRtl,
-          alignment: mapAlignment(style.body.alignment),
+          alignment: mapAlignment(style.body.alignment, isRtl),
           widowControl: style.body.widowControl,
           spacing: {
             before: ptToTwips(style.body.spaceBeforePt),
@@ -515,7 +566,7 @@ export async function compileProjectToDocx(
           bodyChildren.push(
             new Paragraph({
               bidirectional: isRtl,
-              alignment: mapAlignment(style.body.alignment),
+              alignment: mapAlignment(style.body.alignment, isRtl),
               spacing: {
                 before: ptToTwips(6),
                 after: ptToTwips(6),
@@ -556,7 +607,7 @@ export async function compileProjectToDocx(
           bodyChildren.push(
             new Paragraph({
               bidirectional: isRtl,
-              alignment: mapAlignment(style.body.alignment),
+              alignment: mapAlignment(style.body.alignment, isRtl),
               spacing: {
                 before: ptToTwips(2),
                 after: ptToTwips(4),
@@ -719,7 +770,7 @@ export async function compileProjectToDocx(
       new Paragraph({
         heading: HeadingLevel.HEADING_1,
         bidirectional: isRtl,
-        alignment: mapAlignment(style.headings.h1.alignment),
+        alignment: mapAlignment(style.headings.h1.alignment, isRtl),
         pageBreakBefore: true,
         keepNext: true,
         spacing: { before: ptToTwips(24), after: ptToTwips(14) },
@@ -738,7 +789,7 @@ export async function compileProjectToDocx(
       bodyChildren.push(
         new Paragraph({
           bidirectional: isRtl,
-          alignment: mapAlignment(style.body.alignment),
+          alignment: mapAlignment(style.body.alignment, isRtl),
           spacing: { after: ptToTwips(6), line: Math.round(style.body.lineSpacing * 240) },
           indent: {
             start: mmToTwips(style.citations.hangingIndentMm),
@@ -757,7 +808,7 @@ export async function compileProjectToDocx(
       children: [
         new Paragraph({
           bidirectional: isRtl,
-          alignment: mapAlignment(style.body.alignment),
+          alignment: mapAlignment(style.body.alignment, isRtl),
           spacing: { line: Math.round(style.citations.footnoteLineSpacing * 240) },
           children: [
             createTextRun(fn.text, style, {
@@ -968,5 +1019,12 @@ export async function compileProjectToDocx(
     sections,
   });
 
-  return Packer.toBlob(doc);
+  const rawBlob = await Packer.toBlob(doc);
+
+  // 7. Post-process OpenXML ZIP for mirrorMargins, real .odttf font embedding & Reference DOCX
+  return postProcessDocxBlob(rawBlob, {
+    style,
+    uploadedFonts: options.uploadedFonts ?? [],
+    referenceTemplate: options.referenceTemplate ?? null,
+  });
 }

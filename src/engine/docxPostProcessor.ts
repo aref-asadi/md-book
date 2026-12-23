@@ -1,0 +1,247 @@
+import JSZip from 'jszip';
+import type { BookStyleConfig, FontAsset } from '../types/book';
+import type { ReferenceTemplateAsset } from '../storage/db';
+
+/**
+ * Generates an uppercase registry-format GUID `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`
+ * and its 16-byte reversed-order XOR key per ISO/IEC 29500-2 (ODTTF obfuscation).
+ */
+function generateFontGuid(): { guidBraced: string; guidHexNoDashes: string; keyBytes: Uint8Array } {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+
+  const guidBraced = `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}`;
+
+  // OpenXML ODTTF XOR key reverses the 16 GUID bytes
+  const keyBytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    keyBytes[i] = bytes[15 - i];
+  }
+
+  return { guidBraced, guidHexNoDashes: hex, keyBytes };
+}
+
+/**
+ * Obfuscates the first 32 bytes of a TrueType/OpenType font buffer into OpenXML `.odttf`.
+ */
+function obfuscateFontToOdttf(rawBuffer: ArrayBuffer, keyBytes: Uint8Array): Uint8Array {
+  const out = new Uint8Array(rawBuffer.slice(0));
+  const limit = Math.min(32, out.length);
+  for (let i = 0; i < limit; i++) {
+    out[i] = out[i] ^ keyBytes[i % 16];
+  }
+  return out;
+}
+
+function xmlEscape(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function pickEmbedSlot(font: FontAsset): 'w:embedRegular' | 'w:embedBold' | 'w:embedItalic' | 'w:embedBoldItalic' {
+  const isBold = font.weight >= 600;
+  const isItalic = font.style === 'italic';
+  if (isBold && isItalic) return 'w:embedBoldItalic';
+  if (isBold) return 'w:embedBold';
+  if (isItalic) return 'w:embedItalic';
+  return 'w:embedRegular';
+}
+
+export interface PostProcessOptions {
+  style: BookStyleConfig;
+  uploadedFonts: FontAsset[];
+  referenceTemplate?: ReferenceTemplateAsset | null;
+}
+
+/**
+ * Post-processes the compiled `.docx` ZIP archive to add OpenXML features
+ * that docx.js does not emit natively:
+ * 1. `<w:mirrorMargins/>` in `word/settings.xml` for print book binding.
+ * 2. Real TrueType/OpenType font embedding (`word/fonts/*.odttf`, `word/fontTable.xml`,
+ *    `word/_rels/fontTable.xml.rels`, `[Content_Types].xml`, and `<w:embedTrueTypeFonts/>`).
+ * 3. Optional Reference `.docx` theme/style inheritance (`word/theme/theme1.xml`, `word/styles.xml`).
+ */
+export async function postProcessDocxBlob(
+  docxBlob: Blob,
+  options: PostProcessOptions
+): Promise<Blob> {
+  const { style, uploadedFonts, referenceTemplate } = options;
+  const zip = await JSZip.loadAsync(docxBlob);
+
+  // 1. Update word/settings.xml for mirrorMargins & embedTrueTypeFonts
+  const settingsFile = zip.file('word/settings.xml');
+  if (settingsFile) {
+    let settingsXml = await settingsFile.async('string');
+
+    if (style.page.mirrorMargins && !settingsXml.includes('<w:mirrorMargins')) {
+      settingsXml = settingsXml.replace('</w:settings>', '<w:mirrorMargins/></w:settings>');
+    }
+
+    const embeddableFonts = style.fonts.embedUploadedTrueType
+      ? uploadedFonts.filter(
+          (f) =>
+            Boolean(f.buffer) &&
+            (f.format === 'ttf' || f.format === 'otf') &&
+            [
+              style.fonts.body,
+              style.fonts.heading,
+              style.fonts.footnote,
+              style.fonts.caption,
+              style.fonts.monospace,
+            ].includes(f.family)
+        )
+      : [];
+
+    if (embeddableFonts.length > 0) {
+      if (!settingsXml.includes('<w:embedTrueTypeFonts')) {
+        settingsXml = settingsXml.replace(
+          '</w:settings>',
+          '<w:embedTrueTypeFonts/><w:saveSubsetFonts w:val="0"/></w:settings>'
+        );
+      }
+
+      await embedFontsIntoZip(zip, embeddableFonts);
+    }
+
+    zip.file('word/settings.xml', settingsXml);
+  }
+
+  // 2. Apply Reference .docx theme & styles if user uploaded a reference template
+  if (referenceTemplate?.buffer) {
+    try {
+      const refZip = await JSZip.loadAsync(referenceTemplate.buffer);
+      const refTheme = refZip.file('word/theme/theme1.xml');
+      if (refTheme) {
+        zip.file('word/theme/theme1.xml', await refTheme.async('uint8array'));
+      }
+      const refStyles = refZip.file('word/styles.xml');
+      if (refStyles) {
+        zip.file('word/styles.xml', await refStyles.async('uint8array'));
+      }
+    } catch (err) {
+      console.warn('[DocxPostProcessor] Failed to apply reference .docx template:', err);
+    }
+  }
+
+  return zip.generateAsync({
+    type: 'blob',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+}
+
+async function embedFontsIntoZip(zip: JSZip, fonts: FontAsset[]): Promise<void> {
+  const byFamily = new Map<string, FontAsset[]>();
+  for (const font of fonts) {
+    const list = byFamily.get(font.family) ?? [];
+    list.push(font);
+    byFamily.set(font.family, list);
+  }
+
+  const fontTableRelEntries: string[] = [];
+  const fontTableEntries: string[] = [];
+  let relCounter = 1;
+
+  for (const [family, variants] of byFamily.entries()) {
+    const usedSlots = new Set<string>();
+    const embedTags: string[] = [];
+
+    for (const variant of variants) {
+      if (!variant.buffer) continue;
+      const slot = pickEmbedSlot(variant);
+      if (usedSlots.has(slot)) continue;
+      usedSlots.add(slot);
+
+      const { guidBraced, guidHexNoDashes, keyBytes } = generateFontGuid();
+      const odttfData = obfuscateFontToOdttf(variant.buffer, keyBytes);
+      const relId = `rIdFont${relCounter++}`;
+      const fontTarget = `fonts/${guidHexNoDashes}.odttf`;
+
+      zip.file(`word/${fontTarget}`, odttfData);
+      fontTableRelEntries.push(
+        `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="${fontTarget}"/>`
+      );
+      embedTags.push(`<${slot} r:id="${relId}" w:fontKey="${guidBraced}"/>`);
+    }
+
+    if (embedTags.length > 0) {
+      fontTableEntries.push(
+        `<w:font w:name="${xmlEscape(family)}"><w:charset w:val="00"/><w:family w:val="auto"/><w:pitch w:val="variable"/>${embedTags.join('')}</w:font>`
+      );
+    }
+  }
+
+  if (fontTableEntries.length === 0) return;
+
+  const existingFontTable = zip.file('word/fontTable.xml');
+  if (existingFontTable) {
+    let xml = await existingFontTable.async('string');
+    if (!xml.includes('xmlns:r=')) {
+      xml = xml.replace(
+        '<w:fonts',
+        '<w:fonts xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+      );
+    }
+    xml = xml.replace('</w:fonts>', `${fontTableEntries.join('')}</w:fonts>`);
+    zip.file('word/fontTable.xml', xml);
+  } else {
+    const newFontTable =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+      fontTableEntries.join('') +
+      `</w:fonts>`;
+    zip.file('word/fontTable.xml', newFontTable);
+
+    const docRelsFile = zip.file('word/_rels/document.xml.rels');
+    if (docRelsFile) {
+      let docRels = await docRelsFile.async('string');
+      if (!docRels.includes('fontTable.xml')) {
+        docRels = docRels.replace(
+          '</Relationships>',
+          `<Relationship Id="rIdFontTable" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>`
+        );
+        zip.file('word/_rels/document.xml.rels', docRels);
+      }
+    }
+  }
+
+  const existingFontRels = zip.file('word/_rels/fontTable.xml.rels');
+  if (existingFontRels) {
+    let relsXml = await existingFontRels.async('string');
+    relsXml = relsXml.replace('</Relationships>', `${fontTableRelEntries.join('')}</Relationships>`);
+    zip.file('word/_rels/fontTable.xml.rels', relsXml);
+  } else {
+    const newRels =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      fontTableRelEntries.join('') +
+      `</Relationships>`;
+    zip.file('word/_rels/fontTable.xml.rels', newRels);
+  }
+
+  const contentTypesFile = zip.file('[Content_Types].xml');
+  if (contentTypesFile) {
+    let ctXml = await contentTypesFile.async('string');
+    if (!ctXml.includes('Extension="odttf"')) {
+      ctXml = ctXml.replace(
+        '</Types>',
+        `<Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont"/></Types>`
+      );
+    }
+    if (!ctXml.includes('/word/fontTable.xml')) {
+      ctXml = ctXml.replace(
+        '</Types>',
+        `<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>`
+      );
+    }
+    zip.file('[Content_Types].xml', ctXml);
+  }
+}
