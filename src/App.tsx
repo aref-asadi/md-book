@@ -1,10 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BookOpen, Download, FileText, FolderInput, Plus, Trash2 } from 'lucide-react';
+import {
+  Archive,
+  BookOpen,
+  Download,
+  FileText,
+  FolderInput,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import type {
   BookProject,
   BookStyleConfig,
   FontAsset,
   FrontMatterConfig,
+  ThesisConfig,
   TypographyPreset,
 } from './types/book';
 import {
@@ -22,6 +33,7 @@ import {
 } from './storage/db';
 import {
   deleteCustomFont,
+  getRequiredPresetFonts,
   hydrateFontVault,
   listCustomFonts,
   uploadCustomFont,
@@ -55,6 +67,7 @@ export const App: React.FC = () => {
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [project, setProject] = useState<BookProject>(() => createDefaultProject());
   const [includeToc, setIncludeToc] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [uploadedFonts, setUploadedFonts] = useState<FontAsset[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
@@ -112,6 +125,34 @@ export const App: React.FC = () => {
     () => runPreflightChecks(project, mediaAssets, uploadedFonts),
     [project, mediaAssets, uploadedFonts]
   );
+
+  // Live manuscript statistics for bottom status bar
+  const docStats = useMemo(() => {
+    const clean = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+    const words = clean ? clean.split(/\s+/).length : 0;
+    const chars = clean.length;
+    const usableW = Math.max(
+      60,
+      project.style.page.widthMm -
+        project.style.page.marginsMm.inner -
+        project.style.page.marginsMm.outer
+    );
+    const usableH = Math.max(
+      80,
+      project.style.page.heightMm -
+        project.style.page.marginsMm.top -
+        project.style.page.marginsMm.bottom
+    );
+    const areaFactor = (usableW * usableH) / (122 * 185);
+    const fontScale = Math.pow(12 / Math.max(8, project.style.body.fontSizePt), 1.6);
+    const wordsPerPage = Math.max(120, Math.round(290 * areaFactor * fontScale));
+    const estPages = Math.max(1, Math.ceil(words / wordsPerPage));
+    const missingFonts = getRequiredPresetFonts(project.style, uploadedFonts).filter(
+      (f) => !f.isUploaded && !f.isSystemOrWebDefault
+    ).length;
+
+    return { words, chars, estPages, missingFonts };
+  }, [project.markdown, project.style, uploadedFonts]);
 
   const insertSnippetAtCursor = (before: string, after = '', placeholder = '') => {
     if (editorRef.current) {
@@ -230,10 +271,33 @@ export const App: React.FC = () => {
     }
   };
 
+  const extractAndApplyReference = async (tpl: ReferenceTemplateAsset) => {
+    const { mergedStyle, extractedSummary } = await applyReferenceDocxToStyle(
+      tpl.buffer,
+      project.style
+    );
+    setProject((p) => ({ ...p, style: mergedStyle }));
+    setReferenceExtractSummary(extractedSummary);
+    setStatusMsg(
+      extractedSummary.length > 0
+        ? `استایل «${tpl.fileName}» استخراج و اعمال شد (${extractedSummary.slice(0, 3).join('، ')}).`
+        : `قالب مرجع «${tpl.fileName}» فعال شد.`
+    );
+    return mergedStyle;
+  };
+
   return (
     <div className="studio-shell">
       <header className="topbar">
         <div className="topbar-brand">
+          <button
+            type="button"
+            className="btn btn-sm"
+            title={sidebarCollapsed ? 'باز کردن پنل تنظیمات' : 'جمع کردن پنل تنظیمات (حالت تمرکز)'}
+            onClick={() => setSidebarCollapsed((c) => !c)}
+          >
+            {sidebarCollapsed ? <PanelRightOpen size={15} /> : <PanelRightClose size={15} />}
+          </button>
           <BookOpen size={20} color="#2563eb" />
           <span>md-book</span>
 
@@ -334,117 +398,156 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <main className="workspace">
-        <InspectorSidebar
-          project={project}
-          includeToc={includeToc}
-          onToggleToc={setIncludeToc}
-          customPresets={customPresets}
-          uploadedFonts={uploadedFonts}
-          mediaAssets={mediaAssets}
-          referenceTemplate={referenceTemplate}
-          referenceExtractSummary={referenceExtractSummary}
-          preflightIssues={preflightIssues}
-          onApplyPreset={(preset) =>
-            setProject((p) => ({
-              ...p,
-              activePresetId: preset.id,
-              style: structuredClone(preset.config),
-            }))
-          }
-          onUpdateActivePreset={async (updatedPreset) => {
-            await saveCustomPreset(updatedPreset);
-            setCustomPresets(await listCustomPresets());
-            setStatusMsg(`تغییرات روی پریست «${updatedPreset.localizedName}» ذخیره شد.`);
-          }}
-          onResetBuiltinPreset={async (id) => {
-            await deleteCustomPreset(id);
-            setCustomPresets(await listCustomPresets());
-            const original = BUILTIN_PRESETS.find((b) => b.id === id);
-            if (original && project.activePresetId === id) {
-              setProject((p) => ({ ...p, style: structuredClone(original.config) }));
+      <main className={`workspace ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+        {!sidebarCollapsed && (
+          <InspectorSidebar
+            project={project}
+            includeToc={includeToc}
+            onToggleToc={setIncludeToc}
+            customPresets={customPresets}
+            uploadedFonts={uploadedFonts}
+            mediaAssets={mediaAssets}
+            referenceTemplate={referenceTemplate}
+            referenceExtractSummary={referenceExtractSummary}
+            preflightIssues={preflightIssues}
+            onApplyPreset={(preset) =>
+              setProject((p) => ({
+                ...p,
+                activePresetId: preset.id,
+                style: structuredClone(preset.config),
+                thesis:
+                  preset.id === 'academic-alborz-thesis'
+                    ? {
+                        enabled: true,
+                        includeBismillah: true,
+                        includeListOfTables: true,
+                        includeListOfFigures: true,
+                        ...(p.thesis ?? {}),
+                      }
+                    : p.thesis,
+              }))
             }
-            setStatusMsg('پریست به تنظیمات پیش‌فرض بازنشانی شد.');
-          }}
-          onSaveCustomPreset={async (name) => {
-            const preset: TypographyPreset = {
-              id: `custom-${Date.now()}`,
-              name,
-              localizedName: name,
-              category: project.style.editorial.autoNumberHeadings ? 'academic' : 'book',
-              description: 'پریست سفارشی ذخیره‌شده توسط کاربر',
-              config: structuredClone(project.style),
-            };
-            await saveCustomPreset(preset);
-            setCustomPresets(await listCustomPresets());
-            setProject((p) => ({ ...p, activePresetId: preset.id }));
-            setStatusMsg(`پریست جدید «${name}» ذخیره و فعال شد.`);
-          }}
-          onDeleteCustomPreset={async (id) => {
-            await deleteCustomPreset(id);
-            setCustomPresets(await listCustomPresets());
-            setStatusMsg('پریست شخصی حذف شد.');
-          }}
-          onUpdateStyle={(updater: (prev: BookStyleConfig) => BookStyleConfig) =>
-            setProject((p) => ({ ...p, style: updater(p.style) }))
-          }
-          onUpdateCover={(patch) =>
-            setProject((p) => ({ ...p, cover: { ...p.cover, ...patch } }))
-          }
-          onUpdateFrontMatter={(patch: Partial<FrontMatterConfig>) =>
-            setProject((p) => ({ ...p, frontMatter: { ...(p.frontMatter ?? {}), ...patch } }))
-          }
-          onUpdateBibtex={(bibtex) => setProject((p) => ({ ...p, bibtex }))}
-          onUploadFont={async (file, familyOverride) => {
-            const asset = await uploadCustomFont(file, { family: familyOverride });
-            setUploadedFonts(await listCustomFonts());
-            setStatusMsg(`فونت «${asset.family}» در مرورگر ذخیره و فعال شد.`);
-          }}
-          onDeleteFont={async (id) => {
-            await deleteCustomFont(id);
-            setUploadedFonts(await listCustomFonts());
-          }}
-          onUploadMedia={async (file, asCover) => {
-            const asset = await uploadMediaFile(file);
-            setMediaAssets(await listMediaAssets());
-            if (asCover) {
-              setProject((p) => ({ ...p, cover: { ...p.cover, coverImagePath: asset.path } }));
-            } else {
-              insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
+            onUpdateActivePreset={async (updatedPreset) => {
+              await saveCustomPreset(updatedPreset);
+              setCustomPresets(await listCustomPresets());
+              setStatusMsg(`تغییرات روی پریست «${updatedPreset.localizedName}» ذخیره شد.`);
+            }}
+            onResetBuiltinPreset={async (id) => {
+              await deleteCustomPreset(id);
+              setCustomPresets(await listCustomPresets());
+              const original = BUILTIN_PRESETS.find((b) => b.id === id);
+              if (original && project.activePresetId === id) {
+                setProject((p) => ({ ...p, style: structuredClone(original.config) }));
+              }
+              setStatusMsg('پریست به تنظیمات پیش‌فرض بازنشانی شد.');
+            }}
+            onSaveCustomPreset={async (name) => {
+              const preset: TypographyPreset = {
+                id: `custom-${Date.now()}`,
+                name,
+                localizedName: name,
+                category: project.style.editorial.autoNumberHeadings ? 'academic' : 'book',
+                description: 'پریست سفارشی ذخیره‌شده توسط کاربر',
+                config: structuredClone(project.style),
+              };
+              await saveCustomPreset(preset);
+              setCustomPresets(await listCustomPresets());
+              setProject((p) => ({ ...p, activePresetId: preset.id }));
+              setStatusMsg(`پریست جدید «${name}» ذخیره و فعال شد.`);
+            }}
+            onDeleteCustomPreset={async (id) => {
+              await deleteCustomPreset(id);
+              setCustomPresets(await listCustomPresets());
+              setStatusMsg('پریست شخصی حذف شد.');
+            }}
+            onUpdateStyle={(updater: (prev: BookStyleConfig) => BookStyleConfig) =>
+              setProject((p) => ({ ...p, style: updater(p.style) }))
             }
-          }}
-          onDeleteMedia={async (path) => {
-            await deleteMediaAsset(path);
-            setMediaAssets(await listMediaAssets());
-          }}
-          onUploadReferenceTemplate={async (file) => {
-            try {
-              const tpl = await saveReferenceTemplate(file);
-              setReferenceTemplate(tpl);
-              const { mergedStyle, extractedSummary } = await applyReferenceDocxToStyle(
-                tpl.buffer,
-                project.style
-              );
-              setProject((p) => ({ ...p, style: mergedStyle }));
-              setReferenceExtractSummary(extractedSummary);
-              setStatusMsg(
-                extractedSummary.length > 0
-                  ? `قالب «${tpl.fileName}» استخراج و اعمال شد (${extractedSummary.slice(0, 3).join('، ')}).`
-                  : `قالب مرجع «${tpl.fileName}» فعال شد.`
-              );
-            } catch (err) {
-              console.error(err);
-              setStatusMsg('خطا در خواندن ساختار فایل Word (.docx).');
+            onUpdateCover={(patch) =>
+              setProject((p) => ({ ...p, cover: { ...p.cover, ...patch } }))
             }
-          }}
-          onDeleteReferenceTemplate={async () => {
-            await deleteReferenceTemplate();
-            setReferenceTemplate(null);
-            setReferenceExtractSummary([]);
-            setStatusMsg('قالب مرجع حذف شد.');
-          }}
-          onInsertIntoEditor={(snippet) => insertSnippetAtCursor(snippet)}
-        />
+            onUpdateFrontMatter={(patch: Partial<FrontMatterConfig>) =>
+              setProject((p) => ({ ...p, frontMatter: { ...(p.frontMatter ?? {}), ...patch } }))
+            }
+            onUpdateThesis={(patch: Partial<ThesisConfig>) =>
+              setProject((p) => ({
+                ...p,
+                thesis: { enabled: false, ...(p.thesis ?? {}), ...patch },
+              }))
+            }
+            onUpdateBibtex={(bibtex) => setProject((p) => ({ ...p, bibtex }))}
+            onUploadFont={async (file, familyOverride) => {
+              const asset = await uploadCustomFont(file, { family: familyOverride });
+              setUploadedFonts(await listCustomFonts());
+              setStatusMsg(`فونت «${asset.family}» در مرورگر ذخیره و فعال شد.`);
+            }}
+            onDeleteFont={async (id) => {
+              await deleteCustomFont(id);
+              setUploadedFonts(await listCustomFonts());
+            }}
+            onUploadMedia={async (file, asCover) => {
+              const asset = await uploadMediaFile(file);
+              setMediaAssets(await listMediaAssets());
+              if (asCover) {
+                setProject((p) => ({ ...p, cover: { ...p.cover, coverImagePath: asset.path } }));
+              } else {
+                insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
+              }
+            }}
+            onDeleteMedia={async (path) => {
+              await deleteMediaAsset(path);
+              setMediaAssets(await listMediaAssets());
+            }}
+            onUploadReferenceTemplate={async (file) => {
+              try {
+                const tpl = await saveReferenceTemplate(file);
+                setReferenceTemplate(tpl);
+                await extractAndApplyReference(tpl);
+              } catch (err) {
+                console.error(err);
+                setStatusMsg('خطا در خواندن ساختار فایل Word (.docx).');
+              }
+            }}
+            onReapplyReferenceTemplate={async () => {
+              if (!referenceTemplate) return;
+              try {
+                await extractAndApplyReference(referenceTemplate);
+              } catch (err) {
+                console.error(err);
+                setStatusMsg('خطا در استخراج استایل از فایل Word.');
+              }
+            }}
+            onCreatePresetFromReference={async () => {
+              if (!referenceTemplate) return;
+              try {
+                const merged = await extractAndApplyReference(referenceTemplate);
+                const cleanName = referenceTemplate.fileName.replace(/\.docx$/i, '');
+                const preset: TypographyPreset = {
+                  id: `custom-docx-${Date.now()}`,
+                  name: cleanName,
+                  localizedName: `قالب Word: ${cleanName}`,
+                  category: merged.editorial.autoNumberHeadings ? 'academic' : 'book',
+                  description: `استخراج‌شده از فایل ${referenceTemplate.fileName} (${merged.page.widthMm}×${merged.page.heightMm}mm، ${merged.fonts.body} ${merged.body.fontSizePt}pt)`,
+                  config: structuredClone(merged),
+                };
+                await saveCustomPreset(preset);
+                setCustomPresets(await listCustomPresets());
+                setProject((p) => ({ ...p, activePresetId: preset.id, style: merged }));
+                setStatusMsg(`پریست «${preset.localizedName}» از فایل Word ساخته و ذخیره شد.`);
+              } catch (err) {
+                console.error(err);
+                setStatusMsg('خطا در ساخت پریست از فایل Word.');
+              }
+            }}
+            onDeleteReferenceTemplate={async () => {
+              await deleteReferenceTemplate();
+              setReferenceTemplate(null);
+              setReferenceExtractSummary([]);
+              setStatusMsg('قالب مرجع حذف شد.');
+            }}
+            onInsertIntoEditor={(snippet) => insertSnippetAtCursor(snippet)}
+          />
+        )}
 
         <section className="editor-pane">
           <EditorToolbar
@@ -473,6 +576,21 @@ export const App: React.FC = () => {
 
         <BookPreview project={project} mediaAssets={mediaAssets} />
       </main>
+
+      <footer className="statusbar">
+        <span>کلمات: {docStats.words.toLocaleString('fa-IR')}</span>
+        <span>کاراکتر: {docStats.chars.toLocaleString('fa-IR')}</span>
+        <span>تخمین صفحات: ~{docStats.estPages.toLocaleString('fa-IR')} صفحه</span>
+        <span>
+          قطع فعال: {project.style.page.presetName} ({project.style.page.widthMm}×
+          {project.style.page.heightMm} mm)
+        </span>
+        {docStats.missingFonts > 0 && (
+          <span style={{ color: '#dc2626', fontWeight: 600 }}>
+            ⚠ {docStats.missingFonts} فونت مورد نیاز پریست بارگذاری نشده (تب فونت)
+          </span>
+        )}
+      </footer>
     </div>
   );
 };
