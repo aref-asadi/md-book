@@ -23,6 +23,7 @@ import type {
   CitationStyle,
   FontAsset,
   FrontMatterConfig,
+  TableStyleVariant,
   ThesisConfig,
   TypographyPreset,
 } from '../types/book';
@@ -60,6 +61,7 @@ interface InspectorSidebarProps {
   onUploadFont: (file: File, familyOverride?: string) => Promise<void>;
   onDeleteFont: (id: string) => Promise<void>;
   onUploadMedia: (file: File, asCover?: boolean) => Promise<void>;
+  onUploadThesisAsset: (file: File, target: 'bismillah' | 'signature') => Promise<void>;
   onDeleteMedia: (path: string) => Promise<void>;
   onUploadReferenceTemplate: (file: File) => Promise<void>;
   onReapplyReferenceTemplate: () => Promise<void>;
@@ -94,6 +96,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onUploadFont,
   onDeleteFont,
   onUploadMedia,
+  onUploadThesisAsset,
   onDeleteMedia,
   onUploadReferenceTemplate,
   onReapplyReferenceTemplate,
@@ -119,6 +122,8 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const quickFontInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const coverImgInputRef = useRef<HTMLInputElement>(null);
+  const bismillahImgInputRef = useRef<HTMLInputElement>(null);
+  const signatureImgInputRef = useRef<HTMLInputElement>(null);
   const refDocxInputRef = useRef<HTMLInputElement>(null);
   const presetJsonInputRef = useRef<HTMLInputElement>(null);
   const bibFileInputRef = useRef<HTMLInputElement>(null);
@@ -777,6 +782,23 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 </div>
               </div>
 
+              <div className="field">
+                <label>سبک ظاهری جدول‌ها (Word و پیش‌نمایش)</label>
+                <select
+                  value={style.tableStyle ?? 'grid'}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      tableStyle: e.target.value as TableStyleVariant,
+                    }))
+                  }
+                >
+                  <option value="grid">شبکه‌ای کامل (خطوط افقی و عمودی)</option>
+                  <option value="academic">علمی سه‌خطی (بدون خط عمودی — استاندارد دانشگاهی)</option>
+                  <option value="darkHeader">مدرن با سرستون تیره (الگوی استارتاپ‌لب)</option>
+                </select>
+              </div>
+
               <div className="field-row">
                 <div className="field">
                   <label>تورفتگی سرخط (mm)</label>
@@ -1343,6 +1365,79 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     />
                     <span>درج صفحه «بسم الله الرحمن الرحیم»</span>
                   </label>
+
+                  <div className="field-row">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => bismillahImgInputRef.current?.click()}
+                    >
+                      <Upload size={12} />
+                      <span>
+                        {thesis.bismillahImagePath ? 'تغییر خطاطی بسم‌الله' : 'آپلود خطاطی بسم‌الله'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => signatureImgInputRef.current?.click()}
+                    >
+                      <Upload size={12} />
+                      <span>
+                        {thesis.signatureImagePath ? 'تغییر تصویر امضا' : 'آپلود امضای دانشجو'}
+                      </span>
+                    </button>
+                  </div>
+                  {(thesis.bismillahImagePath || thesis.signatureImagePath) && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                      {thesis.bismillahImagePath && (
+                        <span className="preset-badge" style={{ background: '#f0fdf4', color: '#166534' }}>
+                          ✓ بسم‌الله آپلود شد
+                          <button
+                            type="button"
+                            style={{ marginInlineStart: 4, border: 'none', background: 'none', cursor: 'pointer', color: '#dc2626' }}
+                            onClick={() => onUpdateThesis({ bismillahImagePath: undefined })}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                      {thesis.signatureImagePath && (
+                        <span className="preset-badge" style={{ background: '#f0fdf4', color: '#166534' }}>
+                          ✓ امضا آپلود شد
+                          <button
+                            type="button"
+                            style={{ marginInlineStart: 4, border: 'none', background: 'none', cursor: 'pointer', color: '#dc2626' }}
+                            onClick={() => onUpdateThesis({ signatureImagePath: undefined })}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <input
+                    ref={bismillahImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (file) await onUploadThesisAsset(file, 'bismillah');
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={signatureImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (file) await onUploadThesisAsset(file, 'signature');
+                      e.target.value = '';
+                    }}
+                  />
 
                   <div className="field-row">
                     <div className="field">

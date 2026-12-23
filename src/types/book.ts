@@ -3,6 +3,7 @@ export type DocumentLanguage = 'fa' | 'en' | 'ar';
 export type NumeralSystem = 'persian' | 'latin';
 export type PresetCategory = 'book' | 'academic';
 export type Alignment = 'left' | 'right' | 'center' | 'both';
+export type TableStyleVariant = 'grid' | 'academic' | 'darkHeader';
 export type CitationStyle =
   | 'apa'
   | 'chicago'
@@ -148,6 +149,8 @@ export interface BookStyleConfig {
   };
   captionFontSizePt: number;
   tableFontSizePt: number;
+  /** Visual table border/header preset: grid (full borders), academic (3-line horizontal only), darkHeader (modern dark header) */
+  tableStyle?: TableStyleVariant;
   codeFontSizePt: number;
   blockquoteIndentMm: number;
   editorial: EditorialRules;
@@ -196,6 +199,10 @@ export interface FrontMatterConfig {
 export interface ThesisConfig {
   enabled: boolean;
   includeBismillah?: boolean;
+  /** Optional calligraphy image path in IndexedDB media store for Bismillah page */
+  bismillahImagePath?: string;
+  /** Optional student signature image path in IndexedDB media store for Declaration & Copyright pages */
+  signatureImagePath?: string;
   university?: string;
   faculty?: string;
   degree?: string;

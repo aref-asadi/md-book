@@ -103,10 +103,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       <button
         type="button"
         className="tool-btn"
-        title="درج جدول"
+        title="درج جدول همراه با عنوان و شناسه ارجاع متقابل ([@tbl:t1])"
         onClick={() =>
           onInsertSnippet(
-            '\n| ستون ۱ | ستون ۲ |\n|---|---|\n| مقدار ۱ | مقدار ۲ |\n',
+            '\nجدول: عنوان توضیحی جدول {#tbl:t1}\n| ستون ۱ | ستون ۲ |\n|---|---|\n| مقدار ۱ | مقدار ۲ |\n',
             ''
           )
         }
@@ -116,9 +116,9 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       <button
         type="button"
         className="tool-btn"
-        title="درج پانوشت پایین صفحه"
+        title="درج پانوشت پایین صفحه (پشتیبانی از چند پاراگراف)"
         onClick={() =>
-          onInsertSnippet('[^fn1]', '\n\n[^fn1]: متن پانوشت پایین صفحه')
+          onInsertSnippet('[^fn1]', '\n\n[^fn1]: متن پانوشت پایین صفحه\n    ادامه پاراگراف یا توضیحات تکمیلی')
         }
       >
         <StickyNote size={15} />
