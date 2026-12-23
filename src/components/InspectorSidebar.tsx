@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   BookText,
+  CheckCircle2,
   FileCode2,
   Image as ImageIcon,
   Layers,
@@ -23,6 +24,7 @@ import type { MediaAsset, ReferenceTemplateAsset } from '../storage/db';
 import type { PreflightIssue } from '../engine/preflight';
 import { BUILTIN_PRESETS } from '../presets';
 import { cslJsonToBibTeX, parseBibTeX } from '../engine/citations';
+import { getRequiredPresetFonts } from '../services/fontVault';
 
 type TabKey = 'presets' | 'fonts' | 'cover' | 'media' | 'citations' | 'preflight';
 
@@ -77,6 +79,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 }) => {
   const [tab, setTab] = useState<TabKey>('presets');
   const [customFontFamily, setCustomFontFamily] = useState('');
+  const [quickUploadTargetFamily, setQuickUploadTargetFamily] = useState<string | undefined>(undefined);
   const [newPresetName, setNewPresetName] = useState('');
 
   const [refKey, setRefKey] = useState('');
@@ -86,6 +89,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const [refYear, setRefYear] = useState('1405');
 
   const fontInputRef = useRef<HTMLInputElement>(null);
+  const quickFontInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const coverImgInputRef = useRef<HTMLInputElement>(null);
   const refDocxInputRef = useRef<HTMLInputElement>(null);
@@ -107,6 +111,14 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
   const bibEntries = parseBibTeX(project.bibtex);
   const { style, cover, frontMatter } = project;
+
+  const requiredFontStatuses = useMemo(
+    () => getRequiredPresetFonts(style, uploadedFonts),
+    [style, uploadedFonts]
+  );
+  const missingFontCount = requiredFontStatuses.filter(
+    (f) => !f.isUploaded && !f.isSystemOrWebDefault
+  ).length;
 
   const handleAddQuickBib = () => {
     if (!refKey.trim() || !refTitle.trim()) return;
@@ -145,10 +157,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
         <button
           type="button"
           className={`inspector-tab ${tab === 'fonts' ? 'active' : ''}`}
+          style={missingFontCount > 0 ? { color: '#dc2626' } : undefined}
           onClick={() => setTab('fonts')}
         >
           <Type size={15} />
-          <span>فونت</span>
+          <span>{missingFontCount > 0 ? `فونت (${missingFontCount})` : 'فونت'}</span>
         </button>
         <button
           type="button"
@@ -188,7 +201,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
         {tab === 'presets' && (
           <>
             <div className="panel-section">
-              <h4>پریست‌های استاندارد (کتابی و علمی)</h4>
+              <h4>پریست‌های استاندارد و شخصی‌سازی‌شده</h4>
               {allPresets.map((preset) => (
                 <div
                   key={preset.id}
@@ -547,6 +560,34 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  checked={Boolean(style.editorial.chapterTitleOnSeparatePage)}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      editorial: { ...s.editorial, chapterTitleOnSeparatePage: e.target.checked },
+                    }))
+                  }
+                />
+                <span>صفحه مستقل عنوان فصل (استاندارد پایان‌نامه البرز)</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(style.editorial.chapterPrefixedCaptions)}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      editorial: { ...s.editorial, chapterPrefixedCaptions: e.target.checked },
+                    }))
+                  }
+                />
+                <span>شماره‌گذاری فصلی جداول و اشکال (جدول ۱-۱، شکل ۴-۱)</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
                   checked={style.editorial.chapterStartsOnOddPage}
                   onChange={(e) =>
                     onUpdateStyle((s) => ({
@@ -555,7 +596,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     }))
                   }
                 />
-                <span>شروع فصل در صفحه فرد (چاپ کتاب دوطرفه)</span>
+                <span>شروع فصل در صفحه فرد (چاپ دوطرفه صحافی)</span>
               </label>
 
               <label className="checkbox-row">
@@ -676,6 +717,86 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
         {tab === 'fonts' && (
           <>
+            <div className="panel-section">
+              <h4>وضعیت فونت‌های مورد نیاز این پریست</h4>
+              {requiredFontStatuses.map((rf) => {
+                const isMissing = !rf.isUploaded && !rf.isSystemOrWebDefault;
+                const isWoffOnly = rf.isUploaded && !rf.hasTrueType;
+                return (
+                  <div
+                    key={rf.family}
+                    className={`issue-card ${
+                      isMissing ? 'issue-error' : isWoffOnly ? 'issue-warning' : 'issue-info'
+                    }`}
+                    style={
+                      !isMissing && !isWoffOnly && rf.isUploaded
+                        ? { background: '#f0fdf4', borderColor: '#bbf7d0', color: '#166534' }
+                        : undefined
+                    }
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <strong>{rf.family}</strong>{' '}
+                        <span style={{ opacity: 0.85 }}>({rf.roles.join('، ')})</span>
+                        <div style={{ fontSize: 11, marginTop: 2 }}>
+                          {isMissing ? (
+                            <>خطا: این فونت بارگذاری نشده است! لطفاً فایل TTF/OTF آن را بارگذاری کنید.</>
+                          ) : isWoffOnly ? (
+                            <>هشدار: فقط نسخه WOFF2 موجود است؛ برای جاسازی در Word فایل TTF بارگذاری کنید.</>
+                          ) : rf.isUploaded ? (
+                            <>
+                              <CheckCircle2
+                                size={12}
+                                style={{ verticalAlign: 'middle', marginInlineEnd: 4 }}
+                              />
+                              بارگذاری شده و آماده جاسازی در Word و PDF
+                            </>
+                          ) : (
+                            <>فونت استاندارد سیستم (در صورت نیاز می‌توانید نسخه TTF آن را هم آپلود کنید)</>
+                          )}
+                        </div>
+                      </div>
+                      {(!rf.isUploaded || isWoffOnly) && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0 }}
+                          onClick={() => {
+                            setQuickUploadTargetFamily(rf.family);
+                            quickFontInputRef.current?.click();
+                          }}
+                        >
+                          <Upload size={12} />
+                          <span>بارگذاری</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              <input
+                ref={quickFontInputRef}
+                type="file"
+                accept=".ttf,.otf,.woff2"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    await onUploadFont(file, quickUploadTargetFamily);
+                  }
+                  setQuickUploadTargetFamily(undefined);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
             <div className="panel-section">
               <h4>آپلود فونت سفارشی (ماندگار در مرورگر)</h4>
               <p className="preset-card-desc">
