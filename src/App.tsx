@@ -511,6 +511,25 @@ export const App: React.FC = () => {
                 insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
               }
             }}
+            onUploadThesisAsset={async (file, target) => {
+              const asset = await uploadMediaFile(file);
+              setMediaAssets(await listMediaAssets());
+              setProject((p) => ({
+                ...p,
+                thesis: {
+                  enabled: true,
+                  ...(p.thesis ?? {}),
+                  ...(target === 'bismillah'
+                    ? { bismillahImagePath: asset.path }
+                    : { signatureImagePath: asset.path }),
+                },
+              }));
+              setStatusMsg(
+                target === 'bismillah'
+                  ? 'تصویر خطاطی «بسم‌الله» ذخیره و فعال شد.'
+                  : 'تصویر «امضای دانشجو» ذخیره و فعال شد.'
+              );
+            }}
             onDeleteMedia={async (path) => {
               await deleteMediaAsset(path);
               setMediaAssets(await listMediaAssets());
