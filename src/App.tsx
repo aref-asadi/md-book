@@ -3,7 +3,6 @@ import {
   Archive,
   BookOpen,
   Download,
-  FileText,
   FolderInput,
   PanelRightClose,
   PanelRightOpen,
@@ -42,8 +41,11 @@ import { deleteMediaAsset, listMediaAssets, uploadMediaFile } from './services/m
 import { createDefaultProject } from './data/defaultProject';
 import { runPreflightChecks } from './engine/preflight';
 import { compileProjectToDocx } from './engine/docxCompiler';
-import { exportProjectToPdf } from './engine/pdfExporter';
-import { applyReferenceDocxToStyle } from './engine/referenceDocxParser';
+import {
+  applyReferenceDocxToStyle,
+  type DocxStyleInspectionReport,
+} from './engine/referenceDocxParser';
+import { buildPresetJsonBlob, parsePresetJson } from './services/presetTransfer';
 import { exportProjectZip, importProjectZip } from './services/projectArchive';
 import { parseFrontmatter } from './engine/mathAndFrontmatter';
 import { BUILTIN_PRESETS } from './presets';
@@ -72,9 +74,9 @@ export const App: React.FC = () => {
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
   const [referenceTemplate, setReferenceTemplate] = useState<ReferenceTemplateAsset | null>(null);
-  const [referenceExtractSummary, setReferenceExtractSummary] = useState<string[]>([]);
+  const [referenceInspectionReport, setReferenceInspectionReport] =
+    useState<DocxStyleInspectionReport | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
   const editorRef = useRef<MarkdownEditorHandle>(null);
@@ -93,14 +95,26 @@ export const App: React.FC = () => {
       setMediaAssets(media);
       setCustomPresets(presets);
       setReferenceTemplate(refTpl ?? null);
+
+      let activeProj: BookProject;
       if (savedProjects.length > 0) {
         setProjects(savedProjects);
-        setProject(savedProjects[0]);
+        activeProj = savedProjects[0];
+        setProject(activeProj);
       } else {
-        const initial = createDefaultProject();
-        await saveProject(initial);
-        setProjects([initial]);
-        setProject(initial);
+        activeProj = createDefaultProject();
+        await saveProject(activeProj);
+        setProjects([activeProj]);
+        setProject(activeProj);
+      }
+
+      if (refTpl) {
+        try {
+          const { report } = await applyReferenceDocxToStyle(refTpl.buffer, activeProj.style);
+          setReferenceInspectionReport(report);
+        } catch {
+          // ignore corrupted stored template
+        }
       }
     })();
   }, []);
@@ -126,7 +140,6 @@ export const App: React.FC = () => {
     [project, mediaAssets, uploadedFonts]
   );
 
-  // Live manuscript statistics for bottom status bar
   const docStats = useMemo(() => {
     const clean = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
     const words = clean ? clean.split(/\s+/).length : 0;
@@ -233,20 +246,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExportPdf = async () => {
-    try {
-      setExportingPdf(true);
-      setStatusMsg('در حال آماده‌سازی خروجی PDF برداری...');
-      await exportProjectToPdf(project, mediaAssets, uploadedFonts);
-      setStatusMsg('پنجره ذخیره PDF باز شد (گزینه Save as PDF را انتخاب کنید).');
-    } catch (err) {
-      console.error(err);
-      setStatusMsg('خطا در ساخت خروجی PDF.');
-    } finally {
-      setExportingPdf(false);
-    }
-  };
-
   const handleExportZip = async () => {
     const blob = await exportProjectZip(project);
     downloadBlob(blob, `${project.name || 'md-book'}.mdbook.zip`);
@@ -272,18 +271,45 @@ export const App: React.FC = () => {
   };
 
   const extractAndApplyReference = async (tpl: ReferenceTemplateAsset) => {
-    const { mergedStyle, extractedSummary } = await applyReferenceDocxToStyle(
+    const { mergedStyle, extractedSummary, report } = await applyReferenceDocxToStyle(
       tpl.buffer,
       project.style
     );
     setProject((p) => ({ ...p, style: mergedStyle }));
-    setReferenceExtractSummary(extractedSummary);
+    setReferenceInspectionReport(report);
     setStatusMsg(
       extractedSummary.length > 0
         ? `استایل «${tpl.fileName}» استخراج و اعمال شد (${extractedSummary.slice(0, 3).join('، ')}).`
         : `قالب مرجع «${tpl.fileName}» فعال شد.`
     );
     return mergedStyle;
+  };
+
+  const handleExportPresetJson = (preset: TypographyPreset) => {
+    const blob = buildPresetJsonBlob(preset);
+    const safeName = (preset.localizedName || preset.name || 'preset').replace(
+      /[/\\?%*:|"<>]/g,
+      '-'
+    );
+    downloadBlob(blob, `${safeName}.mdbook-preset.json`);
+    setStatusMsg(`پریست «${preset.localizedName}» به فرمت JSON دانلود شد.`);
+  };
+
+  const handleImportPresetJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const importedPreset = parsePresetJson(text, file.name);
+      await saveCustomPreset(importedPreset);
+      setCustomPresets(await listCustomPresets());
+      setProject((p) => ({
+        ...p,
+        activePresetId: importedPreset.id,
+        style: structuredClone(importedPreset.config),
+      }));
+      setStatusMsg(`پریست «${importedPreset.localizedName}» وارد و فعال شد.`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'خطا در خواندن فایل JSON پریست');
+    }
   };
 
   return (
@@ -377,17 +403,6 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            className="btn"
-            disabled={exportingPdf}
-            onClick={handleExportPdf}
-            title="خروجی PDF برداری با فونت‌های آپلودشده و ابعاد دقیق صفحه"
-          >
-            <FileText size={15} />
-            <span>{exportingPdf ? 'در حال آماده‌سازی...' : 'خروجی PDF'}</span>
-          </button>
-
-          <button
-            type="button"
             className="btn btn-primary"
             disabled={exporting}
             onClick={handleExportDocx}
@@ -408,7 +423,7 @@ export const App: React.FC = () => {
             uploadedFonts={uploadedFonts}
             mediaAssets={mediaAssets}
             referenceTemplate={referenceTemplate}
-            referenceExtractSummary={referenceExtractSummary}
+            referenceInspectionReport={referenceInspectionReport}
             preflightIssues={preflightIssues}
             onApplyPreset={(preset) =>
               setProject((p) => ({
@@ -460,6 +475,8 @@ export const App: React.FC = () => {
               setCustomPresets(await listCustomPresets());
               setStatusMsg('پریست شخصی حذف شد.');
             }}
+            onExportActivePresetJson={handleExportPresetJson}
+            onImportPresetJson={handleImportPresetJson}
             onUpdateStyle={(updater: (prev: BookStyleConfig) => BookStyleConfig) =>
               setProject((p) => ({ ...p, style: updater(p.style) }))
             }
@@ -539,10 +556,33 @@ export const App: React.FC = () => {
                 setStatusMsg('خطا در ساخت پریست از فایل Word.');
               }
             }}
+            onExportReferenceStyleJson={async () => {
+              if (!referenceTemplate) return;
+              try {
+                const { mergedStyle, report } = await applyReferenceDocxToStyle(
+                  referenceTemplate.buffer,
+                  project.style
+                );
+                setReferenceInspectionReport(report);
+                const cleanName = referenceTemplate.fileName.replace(/\.docx$/i, '');
+                const preset: TypographyPreset = {
+                  id: `docx-export-${Date.now()}`,
+                  name: cleanName,
+                  localizedName: cleanName,
+                  category: mergedStyle.editorial.autoNumberHeadings ? 'academic' : 'book',
+                  description: `استخراج‌شده از ${referenceTemplate.fileName} (${report.widthMm}×${report.heightMm}mm، ${report.bodyFont} ${report.bodySizePt}pt)`,
+                  config: structuredClone(mergedStyle),
+                };
+                handleExportPresetJson(preset);
+              } catch (err) {
+                console.error(err);
+                setStatusMsg('خطا در خروجی گرفتن JSON از فایل Word.');
+              }
+            }}
             onDeleteReferenceTemplate={async () => {
               await deleteReferenceTemplate();
               setReferenceTemplate(null);
-              setReferenceExtractSummary([]);
+              setReferenceInspectionReport(null);
               setStatusMsg('قالب مرجع حذف شد.');
             }}
             onInsertIntoEditor={(snippet) => insertSnippetAtCursor(snippet)}
