@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   BookText,
+  FileCode2,
   Image as ImageIcon,
   Layers,
   Plus,
@@ -11,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { BookProject, BookStyleConfig, CitationStyle, FontAsset, TypographyPreset } from '../types/book';
-import type { MediaAsset } from '../storage/db';
+import type { MediaAsset, ReferenceTemplateAsset } from '../storage/db';
 import type { PreflightIssue } from '../engine/preflight';
 import { BUILTIN_PRESETS } from '../presets';
 import { parseBibTeX } from '../engine/citations';
@@ -20,9 +21,12 @@ type TabKey = 'presets' | 'fonts' | 'cover' | 'media' | 'citations' | 'preflight
 
 interface InspectorSidebarProps {
   project: BookProject;
+  includeToc: boolean;
+  onToggleToc: (val: boolean) => void;
   customPresets: TypographyPreset[];
   uploadedFonts: FontAsset[];
   mediaAssets: MediaAsset[];
+  referenceTemplate: ReferenceTemplateAsset | null;
   preflightIssues: PreflightIssue[];
   onApplyPreset: (preset: TypographyPreset) => void;
   onSaveCustomPreset: (name: string) => void;
@@ -33,14 +37,19 @@ interface InspectorSidebarProps {
   onDeleteFont: (id: string) => Promise<void>;
   onUploadMedia: (file: File, asCover?: boolean) => Promise<void>;
   onDeleteMedia: (path: string) => Promise<void>;
+  onUploadReferenceTemplate: (file: File) => Promise<void>;
+  onDeleteReferenceTemplate: () => Promise<void>;
   onInsertIntoEditor: (snippet: string) => void;
 }
 
 export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   project,
+  includeToc,
+  onToggleToc,
   customPresets,
   uploadedFonts,
   mediaAssets,
+  referenceTemplate,
   preflightIssues,
   onApplyPreset,
   onSaveCustomPreset,
@@ -51,13 +60,14 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onDeleteFont,
   onUploadMedia,
   onDeleteMedia,
+  onUploadReferenceTemplate,
+  onDeleteReferenceTemplate,
   onInsertIntoEditor,
 }) => {
   const [tab, setTab] = useState<TabKey>('presets');
   const [customFontFamily, setCustomFontFamily] = useState('');
   const [newPresetName, setNewPresetName] = useState('');
 
-  // Quick BibTeX entry builder state
   const [refKey, setRefKey] = useState('');
   const [refAuthor, setRefAuthor] = useState('');
   const [refTitle, setRefTitle] = useState('');
@@ -67,6 +77,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const fontInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const coverImgInputRef = useRef<HTMLInputElement>(null);
+  const refDocxInputRef = useRef<HTMLInputElement>(null);
 
   const allPresets = [...BUILTIN_PRESETS, ...customPresets];
   const distinctFontFamilies = Array.from(
@@ -171,10 +182,10 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             </div>
 
             <div className="panel-section">
-              <h4>تنظیمات صفحه و تایپوگرافی</h4>
+              <h4>ابعاد صفحه و حاشیه‌ها (mm)</h4>
               <div className="field-row">
                 <div className="field">
-                  <label>عرض صفحه (mm)</label>
+                  <label>عرض صفحه</label>
                   <input
                     type="number"
                     value={style.page.widthMm}
@@ -187,7 +198,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   />
                 </div>
                 <div className="field">
-                  <label>ارتفاع صفحه (mm)</label>
+                  <label>ارتفاع صفحه</label>
                   <input
                     type="number"
                     value={style.page.heightMm}
@@ -201,6 +212,93 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 </div>
               </div>
 
+              <div className="field-row">
+                <div className="field">
+                  <label>حاشیه بالا</label>
+                  <input
+                    type="number"
+                    value={style.page.marginsMm.top}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        page: {
+                          ...s.page,
+                          marginsMm: { ...s.page.marginsMm, top: Number(e.target.value) || 20 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>حاشیه پایین</label>
+                  <input
+                    type="number"
+                    value={style.page.marginsMm.bottom}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        page: {
+                          ...s.page,
+                          marginsMm: { ...s.page.marginsMm, bottom: Number(e.target.value) || 24 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label>داخلی / عطف</label>
+                  <input
+                    type="number"
+                    value={style.page.marginsMm.inner}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        page: {
+                          ...s.page,
+                          marginsMm: { ...s.page.marginsMm, inner: Number(e.target.value) || 25 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>خارجی</label>
+                  <input
+                    type="number"
+                    value={style.page.marginsMm.outer}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        page: {
+                          ...s.page,
+                          marginsMm: { ...s.page.marginsMm, outer: Number(e.target.value) || 20 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={style.page.mirrorMargins}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      page: { ...s.page, mirrorMargins: e.target.checked },
+                    }))
+                  }
+                />
+                <span>حاشیه آینه‌ای برای چاپ دوطرفه (Mirror Margins)</span>
+              </label>
+            </div>
+
+            <div className="panel-section">
+              <h4>تایپوگرافی، سرصفحه و اصول نگارش</h4>
               <div className="field-row">
                 <div className="field">
                   <label>اندازه متن (pt)</label>
@@ -247,6 +345,25 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   />
                 </div>
                 <div className="field">
+                  <label>اندازه H1 (pt)</label>
+                  <input
+                    type="number"
+                    value={style.headings.h1.fontSizePt}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        headings: {
+                          ...s.headings,
+                          h1: { ...s.headings.h1, fontSizePt: Number(e.target.value) || 18 },
+                        },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
                   <label>جهت متن</label>
                   <select
                     value={style.direction}
@@ -261,7 +378,31 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     <option value="ltr">چپ‌به‌راست (LTR)</option>
                   </select>
                 </div>
+                <div className="field">
+                  <label>اعداد</label>
+                  <select
+                    value={style.numerals}
+                    onChange={(e) =>
+                      onUpdateStyle((s) => ({
+                        ...s,
+                        numerals: e.target.value as 'persian' | 'latin',
+                      }))
+                    }
+                  >
+                    <option value="persian">فارسی (۰-۹)</option>
+                    <option value="latin">لاتین (0-9)</option>
+                  </select>
+                </div>
               </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={includeToc}
+                  onChange={(e) => onToggleToc(e.target.checked)}
+                />
+                <span>درج فهرست مطالب خودکار (TOC)</span>
+              </label>
 
               <label className="checkbox-row">
                 <input
@@ -294,6 +435,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  checked={style.editorial.evenAndOddHeaders}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      editorial: { ...s.editorial, evenAndOddHeaders: e.target.checked },
+                    }))
+                  }
+                />
+                <span>سرصفحه زوج و فرد کتابی</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
                   checked={style.editorial.persianOrthography.enabled}
                   onChange={(e) =>
                     onUpdateStyle((s) => ({
@@ -310,6 +465,48 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 />
                 <span>ویراستار نگارشی فارسی (ی/ک، گیومه، سجاوندی)</span>
               </label>
+            </div>
+
+            <div className="panel-section">
+              <h4>قالب مرجع Word (اختیاری — Reference .docx)</h4>
+              <p className="preset-card-desc">
+                اگر فایل Word خام با تم یا استایل اختصاصی دارید، اینجا آپلود کنید تا در خروجی اعمال شود.
+              </p>
+              {referenceTemplate ? (
+                <div className="list-item-card">
+                  <div>
+                    <FileCode2 size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 4 }} />
+                    <strong>{referenceTemplate.fileName}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={onDeleteReferenceTemplate}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => refDocxInputRef.current?.click()}
+                >
+                  <Upload size={13} />
+                  <span>آپلود قالب مرجع (.docx)</span>
+                </button>
+              )}
+              <input
+                ref={refDocxInputRef}
+                type="file"
+                accept=".docx"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) await onUploadReferenceTemplate(file);
+                  e.target.value = '';
+                }}
+              />
             </div>
 
             <div className="panel-section">
@@ -342,7 +539,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             <div className="panel-section">
               <h4>آپلود فونت سفارشی (ماندگار در مرورگر)</h4>
               <p className="preset-card-desc">
-                فایل‌های TTF، OTF یا WOFF2 را یک بار آپلود کنید تا همیشه در اپ بمانند و در پیش‌نمایش و فایل Word استفاده شوند.
+                فایل‌های TTF، OTF یا WOFF2 را یک بار آپلود کنید تا دائماً روی اپ بمانند. فایل‌های TTF/OTF به صورت واقعی (ODTTF) در خروجی Word جاسازی می‌شوند.
               </p>
               <div className="field">
                 <label>نام خانواده فونت (اختیاری — تشخیص خودکار از نام فایل)</label>
@@ -375,6 +572,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   e.target.value = '';
                 }}
               />
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={style.fonts.embedUploadedTrueType}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      fonts: { ...s.fonts, embedUploadedTrueType: e.target.checked },
+                    }))
+                  }
+                />
+                <span>جاسازی واقعی فونت‌های TTF/OTF در فایل Word (.odttf)</span>
+              </label>
             </div>
 
             <div className="panel-section">
@@ -611,6 +822,19 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   <option value="chicago">Chicago</option>
                   <option value="ieee">IEEE [1]</option>
                 </select>
+              </div>
+              <div className="field">
+                <label>عنوان بخش منابع</label>
+                <input
+                  type="text"
+                  value={style.citations.bibliographyHeading}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      citations: { ...s.citations, bibliographyHeading: e.target.value },
+                    }))
+                  }
+                />
               </div>
             </div>
 

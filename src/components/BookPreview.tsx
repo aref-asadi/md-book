@@ -6,6 +6,7 @@ import type { MediaAsset } from '../storage/db';
 import { getMediaObjectUrl } from '../services/mediaVault';
 import { formatBibliographyEntry, processCitationsInMarkdown } from '../engine/citations';
 import { normalizeTextSegment } from '../engine/orthography';
+import { renderMathInHtml } from '../engine/mathAndFrontmatter';
 
 interface BookPreviewProps {
   project: BookProject;
@@ -34,7 +35,6 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
   const { html, bibliographyHtml } = useMemo(() => {
     const md = new MarkdownIt({ html: true, linkify: false }).use(footnotePlugin);
 
-    // Strip YAML frontmatter for preview
     const rawBody = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
     const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
       rawBody,
@@ -43,15 +43,13 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
       style.numerals
     );
 
-    // Replace pagebreak markers with visual separator
     const withBreaks = processedMarkdown.replace(
       /(?:<!--\s*pagebreak\s*-->|\\pagebreak)/gi,
       '\n<div class="pagebreak-marker"><span>شکست صفحه (Page Break)</span></div>\n'
     );
 
-    let rendered = md.render(withBreaks);
+    let rendered = renderMathInHtml(md.render(withBreaks));
 
-    // Swap local assets/... paths with IndexedDB object URLs
     for (const [path, url] of Object.entries(resolvedUrls)) {
       rendered = rendered.split(`src="${path}"`).join(`src="${url}"`);
     }

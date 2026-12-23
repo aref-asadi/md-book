@@ -11,6 +11,7 @@ import {
   Italic,
   Quote,
   SeparatorHorizontal,
+  Sigma,
   StickyNote,
   Table,
 } from 'lucide-react';
@@ -90,6 +91,15 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       <button
         type="button"
         className="tool-btn"
+        title="فرمول ریاضی LaTeX"
+        onClick={() => onInsertSnippet('\n$$\n', '\n$$\n', 'E = mc^2')}
+      >
+        <Sigma size={15} />
+        <span>فرمول</span>
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
         title="درج جدول"
         onClick={() =>
           onInsertSnippet(
@@ -123,7 +133,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       <button
         type="button"
         className="tool-btn"
-        title="درج شکست صفحه (Page Break)"
+        title="درج شکست صفحه (Ctrl+Enter)"
         onClick={() => onInsertSnippet('\n<!-- pagebreak -->\n', '')}
       >
         <SeparatorHorizontal size={15} />
@@ -133,7 +143,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       <button
         type="button"
         className="tool-btn"
-        title="آپلود و درج تصویر"
+        title="آپلود و درج تصویر (یا بکشید و رها کنید)"
         onClick={() => imgInputRef.current?.click()}
       >
         <ImagePlus size={15} />
