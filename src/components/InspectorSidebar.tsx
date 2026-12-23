@@ -8,8 +8,10 @@ import {
   Image as ImageIcon,
   Layers,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   Type,
   Upload,
@@ -20,6 +22,7 @@ import type {
   CitationStyle,
   FontAsset,
   FrontMatterConfig,
+  ThesisConfig,
   TypographyPreset,
 } from '../types/book';
 import type { MediaAsset, ReferenceTemplateAsset } from '../storage/db';
@@ -48,12 +51,15 @@ interface InspectorSidebarProps {
   onUpdateStyle: (updater: (prev: BookStyleConfig) => BookStyleConfig) => void;
   onUpdateCover: (patch: Partial<BookProject['cover']>) => void;
   onUpdateFrontMatter: (patch: Partial<FrontMatterConfig>) => void;
+  onUpdateThesis: (patch: Partial<ThesisConfig>) => void;
   onUpdateBibtex: (bibtex: string) => void;
   onUploadFont: (file: File, familyOverride?: string) => Promise<void>;
   onDeleteFont: (id: string) => Promise<void>;
   onUploadMedia: (file: File, asCover?: boolean) => Promise<void>;
   onDeleteMedia: (path: string) => Promise<void>;
   onUploadReferenceTemplate: (file: File) => Promise<void>;
+  onReapplyReferenceTemplate: () => Promise<void>;
+  onCreatePresetFromReference: () => Promise<void>;
   onDeleteReferenceTemplate: () => Promise<void>;
   onInsertIntoEditor: (snippet: string) => void;
 }
@@ -76,12 +82,15 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onUpdateStyle,
   onUpdateCover,
   onUpdateFrontMatter,
+  onUpdateThesis,
   onUpdateBibtex,
   onUploadFont,
   onDeleteFont,
   onUploadMedia,
   onDeleteMedia,
   onUploadReferenceTemplate,
+  onReapplyReferenceTemplate,
+  onCreatePresetFromReference,
   onDeleteReferenceTemplate,
   onInsertIntoEditor,
 }) => {
@@ -105,7 +114,6 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const refDocxInputRef = useRef<HTMLInputElement>(null);
   const bibFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Merge user-saved overrides onto built-in presets, plus purely user-created presets
   const builtinIds = useMemo(() => new Set(BUILTIN_PRESETS.map((p) => p.id)), []);
   const overrideMap = useMemo(
     () => new Map(customPresets.map((p) => [p.id, p])),
@@ -136,7 +144,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   );
 
   const bibEntries = parseBibTeX(project.bibtex);
-  const { style, cover, frontMatter } = project;
+  const { style, cover, frontMatter, thesis } = project;
 
   const requiredFontStatuses = useMemo(
     () => getRequiredPresetFonts(style, uploadedFonts),
@@ -301,25 +309,52 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             </div>
 
             <div className="panel-section">
-              <h4>قالب مرجع Word (استخراج خودکار استایل از .docx)</h4>
+              <h4>قالب مرجع Word (استخراج عمیق استایل از .docx)</h4>
               <p className="preset-card-desc">
-                فایل Word الگوی خود را آپلود کنید تا ابعاد صفحه، حاشیه‌ها، فونت‌ها و اندازه‌های آن بلافاصله روی پروژه اعمال شود.
+                فایل Word الگوی خود را آپلود کنید تا ابعاد صفحه، حاشیه‌ها، فونت‌های واقعی متن و تیتر، فاصله خطوط و تورفتگی آن استخراج و اعمال شود.
               </p>
               {referenceTemplate ? (
                 <>
                   <div className="list-item-card">
-                    <div>
+                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       <FileCode2 size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 4 }} />
                       <strong>{referenceTemplate.fileName}</strong>
                     </div>
                     <button
                       type="button"
                       className="btn btn-sm btn-danger"
+                      title="حذف فایل قالب"
                       onClick={onDeleteReferenceTemplate}
                     >
                       <Trash2 size={13} />
                     </button>
                   </div>
+                  <div className="field-row">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={onReapplyReferenceTemplate}
+                    >
+                      <RefreshCw size={12} />
+                      <span>استخراج و اعمال</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={onCreatePresetFromReference}
+                    >
+                      <Sparkles size={12} />
+                      <span>ساخت پریست جدید</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => refDocxInputRef.current?.click()}
+                  >
+                    <Upload size={12} />
+                    <span>تعویض فایل Word مرجع</span>
+                  </button>
                   {referenceExtractSummary.length > 0 && (
                     <div
                       className="issue-card"
@@ -1036,11 +1071,20 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   checked={cover.enabled}
                   onChange={(e) => onUpdateCover({ enabled: e.target.checked })}
                 />
-                <span>درج صفحه جلد مستقل در ابتدای فایل Word</span>
+                <span>درج صفحه جلد مستقل در ابتدای سند</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cover.fullImageOnly)}
+                  onChange={(e) => onUpdateCover({ fullImageOnly: e.target.checked })}
+                />
+                <span>جلد تمام‌تصویر بدون متن اضافه (الگوی کتاب استارتاپ‌لب)</span>
               </label>
 
               <div className="field">
-                <label>عنوان کتاب / مقاله</label>
+                <label>عنوان کتاب / پایان‌نامه</label>
                 <input
                   type="text"
                   value={cover.title}
@@ -1058,7 +1102,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               </div>
 
               <div className="field">
-                <label>نویسنده / مؤلف</label>
+                <label>نویسنده / نگارنده</label>
                 <input
                   type="text"
                   value={cover.author}
@@ -1076,7 +1120,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   />
                 </div>
                 <div className="field">
-                  <label>سال انتشار</label>
+                  <label>سال / ماه دفاع</label>
                   <input
                     type="text"
                     value={cover.year || ''}
@@ -1091,7 +1135,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 onClick={() => coverImgInputRef.current?.click()}
               >
                 <Upload size={14} />
-                <span>{cover.coverImagePath ? 'تغییر تصویر جلد' : 'آپلود تصویر جلد'}</span>
+                <span>{cover.coverImagePath ? 'تغییر تصویر جلد / لوگو' : 'آپلود تصویر جلد یا لوگو دانشگاه'}</span>
               </button>
               <input
                 ref={coverImgInputRef}
@@ -1121,13 +1165,13 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <label>تقدیم‌نامه</label>
                 <input
                   type="text"
-                  placeholder="مثلاً: تقدیم به همه علاقه‌مندان دانش..."
+                  placeholder="مثلاً: تقدیم به خانواده عزیزم..."
                   value={frontMatter?.dedication || ''}
                   onChange={(e) => onUpdateFrontMatter({ dedication: e.target.value })}
                 />
               </div>
               <div className="field">
-                <label>چکیده (Abstract — مناسب پایان‌نامه و مقاله)</label>
+                <label>چکیده فارسی (Abstract)</label>
                 <textarea
                   rows={3}
                   placeholder="خلاصه پژوهش یا کتاب..."
@@ -1139,11 +1183,223 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <label>کلیدواژه‌ها (Keywords)</label>
                 <input
                   type="text"
-                  placeholder="صفحه‌آرایی، نشر الکترونیک، Markdown"
+                  placeholder="صفحه‌آرایی؛ نشر الکترونیک؛ Markdown"
                   value={frontMatter?.keywords || ''}
                   onChange={(e) => onUpdateFrontMatter({ keywords: e.target.value })}
                 />
               </div>
+              <div className="field">
+                <label>شناسنامه تیم ترجمه/ویراست در انتهای فهرست (استارتاپ‌لب)</label>
+                <textarea
+                  rows={2}
+                  placeholder="تهیه، ویراست و صفحه‌آرایی: ...&#10;وب‌سایت: ..."
+                  value={frontMatter?.tocColophon || ''}
+                  onChange={(e) => onUpdateFrontMatter({ tocColophon: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="panel-section">
+              <h4>صفحات رسمی پایان‌نامه (الگوی علوم پزشکی البرز)</h4>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(thesis?.enabled)}
+                  onChange={(e) => onUpdateThesis({ enabled: e.target.checked })}
+                />
+                <span>فعال‌سازی ساختار رسمی پایان‌نامه دانشگاهی</span>
+              </label>
+
+              {thesis?.enabled && (
+                <>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(thesis.includeBismillah)}
+                      onChange={(e) => onUpdateThesis({ includeBismillah: e.target.checked })}
+                    />
+                    <span>درج صفحه «بسم الله الرحمن الرحیم»</span>
+                  </label>
+
+                  <div className="field-row">
+                    <div className="field">
+                      <label>نام دانشگاه</label>
+                      <input
+                        type="text"
+                        placeholder="دانشگاه علوم پزشکی البرز"
+                        value={thesis.university || ''}
+                        onChange={(e) => onUpdateThesis({ university: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>دانشکده</label>
+                      <input
+                        type="text"
+                        placeholder="دانشکده داروسازی"
+                        value={thesis.faculty || ''}
+                        onChange={(e) => onUpdateThesis({ faculty: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field-row">
+                    <div className="field">
+                      <label>مقطع / رشته</label>
+                      <input
+                        type="text"
+                        placeholder="پایان‌نامه جهت اخذ دکتری عمومی..."
+                        value={thesis.degree || ''}
+                        onChange={(e) => onUpdateThesis({ degree: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>شماره ثبت پایان‌نامه</label>
+                      <input
+                        type="text"
+                        placeholder="۷۷۶۴"
+                        value={thesis.registerNumber || ''}
+                        onChange={(e) => onUpdateThesis({ registerNumber: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field-row">
+                    <div className="field">
+                      <label>استاد راهنما</label>
+                      <input
+                        type="text"
+                        value={thesis.supervisor || ''}
+                        onChange={(e) => onUpdateThesis({ supervisor: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>استاد مشاور</label>
+                      <input
+                        type="text"
+                        value={thesis.advisor || ''}
+                        onChange={(e) => onUpdateThesis({ advisor: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label>اظهارنامه دانشجو</label>
+                    <textarea
+                      rows={2}
+                      value={thesis.declarationText || ''}
+                      onChange={(e) => onUpdateThesis({ declarationText: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>حق چاپ و مالکیت معنوی</label>
+                    <textarea
+                      rows={2}
+                      value={thesis.copyrightRulesText || ''}
+                      onChange={(e) => onUpdateThesis({ copyrightRulesText: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>سپاسگزاری</label>
+                    <textarea
+                      rows={2}
+                      value={thesis.acknowledgements || ''}
+                      onChange={(e) => onUpdateThesis({ acknowledgements: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>جدول اختصارات (هر سطر: نماد | توضیح)</label>
+                    <textarea
+                      rows={3}
+                      dir="ltr"
+                      placeholder="MIC | Minimum Inhibitory Concentration&#10;MBC | Minimum Bactericidal Concentration"
+                      value={thesis.abbreviations || ''}
+                      onChange={(e) => onUpdateThesis({ abbreviations: e.target.value })}
+                    />
+                  </div>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(thesis.includeListOfTables)}
+                      onChange={(e) => onUpdateThesis({ includeListOfTables: e.target.checked })}
+                    />
+                    <span>درج خودکار فهرست جداول (LOT)</span>
+                  </label>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(thesis.includeListOfFigures)}
+                      onChange={(e) => onUpdateThesis({ includeListOfFigures: e.target.checked })}
+                    />
+                    <span>درج خودکار فهرست شکل‌ها (LOF)</span>
+                  </label>
+
+                  <div className="field">
+                    <label>چکیده انگلیسی انتهای پایان‌نامه (English Abstract)</label>
+                    <textarea
+                      rows={3}
+                      dir="ltr"
+                      value={thesis.englishAbstract || ''}
+                      onChange={(e) => onUpdateThesis({ englishAbstract: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>English Keywords</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={thesis.englishKeywords || ''}
+                      onChange={(e) => onUpdateThesis({ englishKeywords: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>English Declaration</label>
+                    <textarea
+                      rows={2}
+                      dir="ltr"
+                      value={thesis.englishDeclaration || ''}
+                      onChange={(e) => onUpdateThesis({ englishDeclaration: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label>English Title (صفحه عنوان انگلیسی)</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={thesis.englishTitle || ''}
+                      onChange={(e) => onUpdateThesis({ englishTitle: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field-row">
+                    <div className="field">
+                      <label>English University</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={thesis.englishUniversity || ''}
+                        onChange={(e) => onUpdateThesis({ englishUniversity: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>English Author</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={thesis.englishAuthor || ''}
+                        onChange={(e) => onUpdateThesis({ englishAuthor: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </>
         )}

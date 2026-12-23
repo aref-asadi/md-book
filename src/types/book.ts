@@ -41,7 +41,7 @@ export interface FontRoleMapping {
 }
 
 export interface PageGeometry {
-  presetName: 'A4' | 'A5' | 'B5' | 'Vaziri' | 'Roghi' | 'Letter' | 'Custom';
+  presetName: 'A4' | 'A5' | 'B5' | 'Vaziri' | 'Roghi' | 'Rahli' | 'Jibi' | 'Letter' | 'Custom';
   /** Width in millimeters */
   widthMm: number;
   /** Height in millimeters */
@@ -166,6 +166,8 @@ export interface TypographyPreset {
 
 export interface CoverConfig {
   enabled: boolean;
+  /** If true and coverImagePath is set, render only the full-bleed cover image with no overlay text (StartupLab book style) */
+  fullImageOnly?: boolean;
   title: string;
   subtitle?: string;
   author: string;
@@ -184,6 +186,41 @@ export interface FrontMatterConfig {
   abstract?: string;
   /** Keywords (کلیدواژه‌ها) */
   keywords?: string;
+  /** Translation/editing team colophon shown at the bottom of the TOC page (StartupLab book style) */
+  tocColophon?: string;
+}
+
+/**
+ * Structured academic thesis pages (calibrated to Alborz Medical University Dey 1402 guideline).
+ */
+export interface ThesisConfig {
+  enabled: boolean;
+  includeBismillah?: boolean;
+  university?: string;
+  faculty?: string;
+  degree?: string;
+  supervisor?: string;
+  advisor?: string;
+  registerNumber?: string;
+  declarationText?: string;
+  copyrightRulesText?: string;
+  acknowledgements?: string;
+  /** One entry per line: `SYMBOL | Full description` */
+  abbreviations?: string;
+  includeListOfTables?: boolean;
+  includeListOfFigures?: boolean;
+  /** English back-matter pages */
+  englishAbstract?: string;
+  englishKeywords?: string;
+  englishDeclaration?: string;
+  englishTitle?: string;
+  englishUniversity?: string;
+  englishFaculty?: string;
+  englishDegree?: string;
+  englishSupervisor?: string;
+  englishAdvisor?: string;
+  englishAuthor?: string;
+  englishYear?: string;
 }
 
 export interface BookProject {
@@ -194,6 +231,7 @@ export interface BookProject {
   bibtex: string;
   cover: CoverConfig;
   frontMatter?: FrontMatterConfig;
+  thesis?: ThesisConfig;
   activePresetId: string;
   style: BookStyleConfig;
 }

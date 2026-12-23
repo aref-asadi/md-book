@@ -34,15 +34,32 @@ function findAllByLocalName(root: Document | Element, localName: string): Elemen
   return Array.from(root.getElementsByTagName(localName));
 }
 
+function topKey<T>(freq: Map<T, number>): T | null {
+  let best: T | null = null;
+  let maxCount = 0;
+  for (const [k, count] of freq.entries()) {
+    if (count > maxCount) {
+      maxCount = count;
+      best = k;
+    }
+  }
+  return best;
+}
+
+function bump<T>(freq: Map<T, number>, key: T, weight = 1) {
+  freq.set(key, (freq.get(key) ?? 0) + weight);
+}
+
 export interface ParsedReferenceDocxResult {
   mergedStyle: BookStyleConfig;
   extractedSummary: string[];
 }
 
 /**
- * Inspects an uploaded Reference `.docx` archive (`document.xml`, `styles.xml`, `settings.xml`)
- * and extracts its real page size, margins, mirror margins, fonts, heading sizes,
- * line spacing, and paragraph indentation into `BookStyleConfig`.
+ * Deeply inspects an uploaded Reference `.docx` archive (`settings.xml`, `styles.xml`,
+ * and actual paragraphs/runs in `document.xml`) so even Word files that apply direct
+ * formatting instead of modifying the `Normal` style yield accurate page size, margins,
+ * fonts, font sizes, line spacing, and indentation.
  */
 export async function applyReferenceDocxToStyle(
   buffer: ArrayBuffer,
@@ -67,54 +84,12 @@ export async function applyReferenceDocxToStyle(
     }
   }
 
-  // 2. Parse word/document.xml (last sectPr -> page size & margins)
-  const documentXml = await zip.file('word/document.xml')?.async('string');
-  if (documentXml) {
-    const docDom = parser.parseFromString(documentXml, 'application/xml');
-    const sectPrs = findAllByLocalName(docDom, 'sectPr');
-    const sectPr = sectPrs[sectPrs.length - 1];
-    if (sectPr) {
-      const pgSz = findFirstByLocalName(sectPr, 'pgSz');
-      const w = getNumericAttr(pgSz, 'w');
-      const h = getNumericAttr(pgSz, 'h');
-      if (w && h && w > 1000 && h > 1000) {
-        next.page.widthMm = Math.round(twipsToMm(w));
-        next.page.heightMm = Math.round(twipsToMm(h));
-        next.page.presetName = 'Custom';
-        summary.push(`قطع صفحه ${next.page.widthMm}×${next.page.heightMm}mm`);
-      }
-
-      const pgMar = findFirstByLocalName(sectPr, 'pgMar');
-      if (pgMar) {
-        const top = getNumericAttr(pgMar, 'top');
-        const bottom = getNumericAttr(pgMar, 'bottom');
-        const left = getNumericAttr(pgMar, 'left');
-        const right = getNumericAttr(pgMar, 'right');
-        const header = getNumericAttr(pgMar, 'header');
-        const footer = getNumericAttr(pgMar, 'footer');
-
-        if (top !== null) next.page.marginsMm.top = twipsToMm(top);
-        if (bottom !== null) next.page.marginsMm.bottom = twipsToMm(bottom);
-        if (left !== null && right !== null) {
-          if (next.direction === 'rtl') {
-            next.page.marginsMm.inner = twipsToMm(right);
-            next.page.marginsMm.outer = twipsToMm(left);
-          } else {
-            next.page.marginsMm.inner = twipsToMm(left);
-            next.page.marginsMm.outer = twipsToMm(right);
-          }
-        }
-        if (header !== null) next.page.marginsMm.headerDistance = twipsToMm(header);
-        if (footer !== null) next.page.marginsMm.footerDistance = twipsToMm(footer);
-        summary.push(
-          `حاشیه‌ها (${next.page.marginsMm.top}/${next.page.marginsMm.bottom}/${next.page.marginsMm.inner}/${next.page.marginsMm.outer}mm)`
-        );
-      }
-    }
-  }
-
-  // 3. Parse word/styles.xml (Normal, Heading1..4, FootnoteText)
+  // 2. Parse word/styles.xml (docDefaults, Normal, Heading1..4, FootnoteText)
   const stylesXml = await zip.file('word/styles.xml')?.async('string');
+  let styleBodyFontFound = false;
+  let styleBodySizeFound = false;
+  let styleHeadingFontFound = false;
+
   if (stylesXml) {
     const stylesDom = parser.parseFromString(stylesXml, 'application/xml');
     const styleEls = findAllByLocalName(stylesDom, 'style');
@@ -144,7 +119,6 @@ export async function applyReferenceDocxToStyle(
       };
     };
 
-    // Check docDefaults first
     const docDefaults = findFirstByLocalName(stylesDom, 'docDefaults');
     if (docDefaults) {
       const defInfo = extractRunInfo(docDefaults);
@@ -165,14 +139,14 @@ export async function applyReferenceDocxToStyle(
         if (info.primaryFont) {
           next.fonts.body = info.primaryFont;
           next.fonts.caption = info.primaryFont;
-          summary.push(`فونت متن: ${info.primaryFont}`);
+          styleBodyFontFound = true;
         }
         if (info.latinFont && info.latinFont !== info.primaryFont) {
           next.fonts.latinFallback = info.latinFont;
         }
         if (info.sizePt) {
           next.body.fontSizePt = info.sizePt;
-          summary.push(`اندازه متن: ${info.sizePt}pt`);
+          styleBodySizeFound = true;
         }
 
         const pPr = findFirstByLocalName(st, 'pPr');
@@ -199,7 +173,7 @@ export async function applyReferenceDocxToStyle(
         const info = extractRunInfo(st);
         if (lvl === 'h1' && info.primaryFont) {
           next.fonts.heading = info.primaryFont;
-          summary.push(`فونت تیتر: ${info.primaryFont}`);
+          styleHeadingFontFound = true;
         }
         if (info.sizePt) {
           next.headings[lvl].fontSizePt = info.sizePt;
@@ -213,6 +187,168 @@ export async function applyReferenceDocxToStyle(
       }
     }
   }
+
+  // 3. Deep scan word/document.xml for geometry (sectPr) AND actual run/paragraph formatting
+  const documentXml = await zip.file('word/document.xml')?.async('string');
+  if (documentXml) {
+    const docDom = parser.parseFromString(documentXml, 'application/xml');
+
+    // 3a. Page size & margins from the main body's sectPr
+    const sectPrs = findAllByLocalName(docDom, 'sectPr');
+    const sectPr = sectPrs[sectPrs.length - 1];
+    if (sectPr) {
+      const pgSz = findFirstByLocalName(sectPr, 'pgSz');
+      const w = getNumericAttr(pgSz, 'w');
+      const h = getNumericAttr(pgSz, 'h');
+      if (w && h && w > 1000 && h > 1000) {
+        next.page.widthMm = Math.round(twipsToMm(w));
+        next.page.heightMm = Math.round(twipsToMm(h));
+        next.page.presetName = 'Custom';
+        summary.push(`قطع ${next.page.widthMm}×${next.page.heightMm}mm`);
+      }
+
+      const pgMar = findFirstByLocalName(sectPr, 'pgMar');
+      if (pgMar) {
+        const top = getNumericAttr(pgMar, 'top');
+        const bottom = getNumericAttr(pgMar, 'bottom');
+        const left = getNumericAttr(pgMar, 'left');
+        const right = getNumericAttr(pgMar, 'right');
+        const header = getNumericAttr(pgMar, 'header');
+        const footer = getNumericAttr(pgMar, 'footer');
+
+        if (top !== null) next.page.marginsMm.top = twipsToMm(top);
+        if (bottom !== null) next.page.marginsMm.bottom = twipsToMm(bottom);
+        if (left !== null && right !== null) {
+          if (next.direction === 'rtl') {
+            next.page.marginsMm.inner = twipsToMm(right);
+            next.page.marginsMm.outer = twipsToMm(left);
+          } else {
+            next.page.marginsMm.inner = twipsToMm(left);
+            next.page.marginsMm.outer = twipsToMm(right);
+          }
+        }
+        if (header !== null) next.page.marginsMm.headerDistance = twipsToMm(header);
+        if (footer !== null) next.page.marginsMm.footerDistance = twipsToMm(footer);
+        summary.push(
+          `حاشیه‌ها (${next.page.marginsMm.top}/${next.page.marginsMm.bottom}/${next.page.marginsMm.inner}/${next.page.marginsMm.outer}mm)`
+        );
+      }
+    }
+
+    // 3b. Direct paragraph & run frequency scan (first 300 paragraphs for fast client perf)
+    const bodyFontFreq = new Map<string, number>();
+    const latinFontFreq = new Map<string, number>();
+    const bodySizeFreq = new Map<number, number>();
+    const headingFontFreq = new Map<string, number>();
+    const h1SizeFreq = new Map<number, number>();
+    const lineSpacingFreq = new Map<number, number>();
+    const firstLineIndentFreq = new Map<number, number>();
+    const spaceAfterFreq = new Map<number, number>();
+
+    const paragraphs = findAllByLocalName(docDom, 'p').slice(0, 300);
+    for (const p of paragraphs) {
+      const pPr = findFirstByLocalName(p, 'pPr');
+      const pStyleEl = pPr ? findFirstByLocalName(pPr, 'pStyle') : null;
+      const pStyleVal = (getAttr(pStyleEl, 'val') || '').toLowerCase();
+      const isHeading = /heading|title|ti[tr]/.test(pStyleVal);
+
+      if (pPr && !isHeading) {
+        const spacing = findFirstByLocalName(pPr, 'spacing');
+        const line = getNumericAttr(spacing, 'line');
+        const lineRule = getAttr(spacing, 'lineRule');
+        if (line && (!lineRule || lineRule === 'auto') && line >= 220 && line <= 600) {
+          bump(lineSpacingFreq, Math.round((line / 240) * 100) / 100);
+        }
+        const after = getNumericAttr(spacing, 'after');
+        if (after !== null && after >= 0 && after <= 400) {
+          bump(spaceAfterFreq, twipsToPt(after));
+        }
+        const ind = findFirstByLocalName(pPr, 'ind');
+        const firstLine = getNumericAttr(ind, 'firstLine');
+        if (firstLine !== null && firstLine >= 0 && firstLine <= 1500) {
+          bump(firstLineIndentFreq, Math.round(twipsToMm(firstLine)));
+        }
+      }
+
+      const runs = findAllByLocalName(p, 'r');
+      for (const r of runs) {
+        const textLen = (r.textContent || '').trim().length;
+        if (textLen === 0) continue;
+        const rPr = findFirstByLocalName(r, 'rPr');
+        if (!rPr) continue;
+
+        const rFonts = findFirstByLocalName(rPr, 'rFonts');
+        const csFont = getAttr(rFonts, 'cs');
+        const asciiFont = getAttr(rFonts, 'ascii') ?? getAttr(rFonts, 'hAnsi');
+        const szCs = getNumericAttr(findFirstByLocalName(rPr, 'szCs'), 'val');
+        const sz = getNumericAttr(findFirstByLocalName(rPr, 'sz'), 'val');
+
+        const primaryFont = next.direction === 'rtl' ? csFont ?? asciiFont : asciiFont ?? csFont;
+        const sizePt =
+          next.direction === 'rtl'
+            ? szCs !== null
+              ? halfPointsToPt(szCs)
+              : sz !== null
+                ? halfPointsToPt(sz)
+                : null
+            : sz !== null
+              ? halfPointsToPt(sz)
+              : szCs !== null
+                ? halfPointsToPt(szCs)
+                : null;
+
+        if (isHeading) {
+          if (primaryFont) bump(headingFontFreq, primaryFont, textLen);
+          if (sizePt && sizePt >= 12 && sizePt <= 32) bump(h1SizeFreq, sizePt, textLen);
+        } else {
+          if (primaryFont) bump(bodyFontFreq, primaryFont, textLen);
+          if (asciiFont && asciiFont !== primaryFont) bump(latinFontFreq, asciiFont, textLen);
+          if (sizePt && sizePt >= 8 && sizePt <= 18) bump(bodySizeFreq, sizePt, textLen);
+        }
+      }
+    }
+
+    const dominantBodyFont = topKey(bodyFontFreq);
+    const dominantBodySize = topKey(bodySizeFreq);
+    const dominantLatinFont = topKey(latinFontFreq);
+    const dominantHeadingFont = topKey(headingFontFreq);
+    const dominantH1Size = topKey(h1SizeFreq);
+    const dominantLineSpacing = topKey(lineSpacingFreq);
+    const dominantIndent = topKey(firstLineIndentFreq);
+    const dominantSpaceAfter = topKey(spaceAfterFreq);
+
+    // Direct run formatting in document.xml overrides generic defaults when present
+    if (dominantBodyFont && (!styleBodyFontFound || dominantBodyFont !== 'Calibri')) {
+      next.fonts.body = dominantBodyFont;
+      next.fonts.caption = dominantBodyFont;
+      next.fonts.footnote = dominantBodyFont;
+    }
+    if (dominantLatinFont && dominantLatinFont !== next.fonts.body) {
+      next.fonts.latinFallback = dominantLatinFont;
+    }
+    if (dominantBodySize && (!styleBodySizeFound || dominantBodySize !== next.body.fontSizePt)) {
+      next.body.fontSizePt = dominantBodySize;
+    }
+    if (dominantHeadingFont && !styleHeadingFontFound) {
+      next.fonts.heading = dominantHeadingFont;
+    }
+    if (dominantH1Size) {
+      next.headings.h1.fontSizePt = dominantH1Size;
+    }
+    if (dominantLineSpacing) {
+      next.body.lineSpacing = dominantLineSpacing;
+    }
+    if (dominantIndent !== null) {
+      next.body.firstLineIndentMm = dominantIndent;
+    }
+    if (dominantSpaceAfter !== null) {
+      next.body.spaceAfterPt = dominantSpaceAfter;
+    }
+  }
+
+  summary.push(`فونت متن: ${next.fonts.body} (${next.body.fontSizePt}pt)`);
+  summary.push(`فونت تیتر: ${next.fonts.heading}`);
+  summary.push(`فاصله خطوط: ${next.body.lineSpacing}`);
 
   return {
     mergedStyle: next,
