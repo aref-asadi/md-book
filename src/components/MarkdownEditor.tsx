@@ -1,22 +1,20 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import {
-  EditorView,
   drawSelection,
+  EditorView,
   highlightActiveLine,
   keymap,
   lineNumbers,
-  placeholder as cmPlaceholder,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
-import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import type { TextDirection } from '../types/book';
 
 export interface MarkdownEditorHandle {
-  insertSnippet: (before: string, after?: string, placeholderText?: string) => void;
-  focus: () => void;
+  insertSnippet: (before: string, after?: string, placeholder?: string) => void;
+  scrollToLine: (lineNumber: number) => void;
 }
 
 interface MarkdownEditorProps {
@@ -24,97 +22,118 @@ interface MarkdownEditorProps {
   direction: TextDirection;
   fontFamily: string;
   onChange: (nextValue: string) => void;
-  onDropImage: (file: File) => void;
+  onDropImage?: (file: File) => void;
 }
 
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   ({ value, direction, fontFamily, onChange, onDropImage }, ref) => {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
-    const themeCompartmentRef = useRef(new Compartment());
+    const themeCompartment = useRef(new Compartment());
     const onChangeRef = useRef(onChange);
     const onDropImageRef = useRef(onDropImage);
 
     onChangeRef.current = onChange;
     onDropImageRef.current = onDropImage;
 
-    const buildDynamicTheme = (dir: TextDirection, font: string) =>
+    const buildTheme = (dir: TextDirection, font: string) =>
       EditorView.theme({
         '&': {
           height: '100%',
           fontSize: '14px',
-          backgroundColor: '#ffffff',
-          color: '#0f172a',
+          fontFamily: `"${font}", "Vazirmatn", system-ui, sans-serif`,
+          direction: dir,
         },
         '.cm-scroller': {
-          fontFamily: `"${font}", "Vazirmatn", monospace`,
-          lineHeight: '1.85',
           overflow: 'auto',
+          lineHeight: '1.85',
+          fontFamily: `"${font}", "Vazirmatn", system-ui, sans-serif`,
         },
         '.cm-content': {
-          direction: dir,
+          padding: '16px 18px',
           textAlign: dir === 'rtl' ? 'right' : 'left',
-          padding: '16px 14px',
+          caretColor: '#2563eb',
         },
         '.cm-gutters': {
           backgroundColor: '#f8fafc',
           color: '#94a3b8',
           border: 'none',
           borderInlineEnd: '1px solid #e2e8f0',
-          direction: 'ltr',
         },
         '.cm-activeLine': {
-          backgroundColor: '#f8fafc',
-        },
-        '&.cm-focused': {
-          outline: 'none',
+          backgroundColor: '#f1f5f988',
         },
       });
 
+    useImperativeHandle(ref, () => ({
+      insertSnippet: (before: string, after = '', placeholder = '') => {
+        const view = viewRef.current;
+        if (!view) return;
+        const sel = view.state.selection.main;
+        const selected = view.state.sliceDoc(sel.from, sel.to) || placeholder;
+        const insertText = `${before}${selected}${after}`;
+        const cursorPos = sel.from + before.length + selected.length;
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: insertText },
+          selection: { anchor: cursorPos },
+          scrollIntoView: true,
+        });
+        view.focus();
+      },
+      scrollToLine: (lineNumber: number) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const clamped = Math.max(1, Math.min(lineNumber, view.state.doc.lines));
+        const line = view.state.doc.line(clamped);
+        view.dispatch({
+          selection: { anchor: line.from },
+          effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
+        });
+        view.focus();
+      },
+    }));
+
     useEffect(() => {
       if (!hostRef.current) return;
+
+      const pageBreakShortcut = keymap.of([
+        {
+          key: 'Mod-Enter',
+          run: (view) => {
+            const pos = view.state.selection.main.from;
+            const snippet = '\n<!-- pagebreak -->\n';
+            view.dispatch({
+              changes: { from: pos, to: pos, insert: snippet },
+              selection: { anchor: pos + snippet.length },
+              scrollIntoView: true,
+            });
+            return true;
+          },
+        },
+      ]);
 
       const state = EditorState.create({
         doc: value,
         extensions: [
           lineNumbers(),
-          history(),
-          drawSelection(),
           highlightActiveLine(),
+          drawSelection(),
+          history(),
+          markdown(),
           highlightSelectionMatches(),
           EditorView.lineWrapping,
-          markdown(),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-          cmPlaceholder('متن Markdown خود را اینجا بنویسید، فایل .md وارد کنید، یا تصویر را بکشید و رها کنید...'),
-          keymap.of([
-            {
-              key: 'Mod-Enter',
-              run: (view) => {
-                const pos = view.state.selection.main.head;
-                const snippet = '\n<!-- pagebreak -->\n';
-                view.dispatch({
-                  changes: { from: pos, to: pos, insert: snippet },
-                  selection: { anchor: pos + snippet.length },
-                });
-                return true;
-              },
-            },
-            ...searchKeymap,
-            ...defaultKeymap,
-            ...historyKeymap,
-          ]),
+          pageBreakShortcut,
+          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+          themeCompartment.current.of(buildTheme(direction, fontFamily)),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               onChangeRef.current(update.state.doc.toString());
             }
           }),
           EditorView.domEventHandlers({
-            dragover: (event) => {
-              event.preventDefault();
-            },
             drop: (event) => {
               const file = event.dataTransfer?.files?.[0];
-              if (file && file.type.startsWith('image/')) {
+              if (file && file.type.startsWith('image/') && onDropImageRef.current) {
                 event.preventDefault();
                 onDropImageRef.current(file);
                 return true;
@@ -122,7 +141,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
               return false;
             },
           }),
-          themeCompartmentRef.current.of(buildDynamicTheme(direction, fontFamily)),
         ],
       });
 
@@ -139,7 +157,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Sync external value changes (project switch, import MD, ZIP restore)
+    // Sync external value changes (project switch, import MD/DOCX, ZIP restore)
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;
@@ -151,32 +169,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       }
     }, [value]);
 
-    // Dynamically update RTL/LTR & uploaded font family without recreating editor
+    // Sync direction & font changes live
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;
       view.dispatch({
-        effects: themeCompartmentRef.current.reconfigure(buildDynamicTheme(direction, fontFamily)),
+        effects: themeCompartment.current.reconfigure(buildTheme(direction, fontFamily)),
       });
     }, [direction, fontFamily]);
-
-    useImperativeHandle(ref, () => ({
-      insertSnippet(before: string, after = '', placeholderText = '') {
-        const view = viewRef.current;
-        if (!view) return;
-        const { from, to } = view.state.selection.main;
-        const selected = view.state.sliceDoc(from, to) || placeholderText;
-        const insert = before + selected + after;
-        view.dispatch({
-          changes: { from, to, insert },
-          selection: { anchor: from + before.length + selected.length },
-        });
-        view.focus();
-      },
-      focus() {
-        viewRef.current?.focus();
-      },
-    }));
 
     return <div ref={hostRef} className="cm-editor-host" />;
   }
