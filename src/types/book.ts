@@ -89,8 +89,12 @@ export interface EditorialRules {
   autoNumberHeadings: boolean;
   /** Insert page break before every H1 chapter */
   chapterStartsOnNewPage: boolean;
-  /** Start chapters on odd (recto) pages for print books */
+  /** Start chapters on odd (recto) pages for double-sided print books */
   chapterStartsOnOddPage: boolean;
+  /** Place H1 chapter opener on its own dedicated centered page (Alborz Thesis Appendix 19) */
+  chapterTitleOnSeparatePage?: boolean;
+  /** Number tables/figures per chapter (e.g. جدول ۱-۱، شکل ۴-۱) instead of flat sequence */
+  chapterPrefixedCaptions?: boolean;
   /** Suppress header/footer on cover and chapter-opening pages */
   differentFirstPage: boolean;
   /** Use alternating even/odd running headers (book title vs. chapter title) */
