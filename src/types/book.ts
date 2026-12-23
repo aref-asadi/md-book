@@ -3,7 +3,13 @@ export type DocumentLanguage = 'fa' | 'en' | 'ar';
 export type NumeralSystem = 'persian' | 'latin';
 export type PresetCategory = 'book' | 'academic';
 export type Alignment = 'left' | 'right' | 'center' | 'both';
-export type CitationStyle = 'apa' | 'chicago' | 'ieee' | 'persian-academic' | 'persian-book';
+export type CitationStyle =
+  | 'apa'
+  | 'chicago'
+  | 'ieee'
+  | 'vancouver'
+  | 'persian-academic'
+  | 'persian-book';
 export type PageNumberFormat = 'decimal' | 'lowerRoman' | 'upperRoman' | 'persianAlpha' | 'none';
 
 /**
@@ -25,12 +31,12 @@ export interface FontAsset {
 export interface FontRoleMapping {
   body: string;
   heading: string;
-  /** Optional secondary font for embedded Latin runs inside RTL documents */
+  /** Secondary font for embedded Latin runs inside RTL documents */
   latinFallback?: string;
   monospace: string;
   footnote: string;
   caption: string;
-  /** If true, attempt OpenXML .odttf embedding for uploaded .ttf fonts */
+  /** If true, embed uploaded .ttf/.otf fonts as OpenXML .odttf */
   embedUploadedTrueType: boolean;
 }
 
@@ -165,6 +171,17 @@ export interface CoverConfig {
   coverImagePath?: string;
 }
 
+export interface FrontMatterConfig {
+  /** Colophon / copyright page (صفحه شناسنامه) */
+  copyrightText?: string;
+  /** Dedication page (تقدیم‌نامه) */
+  dedication?: string;
+  /** Abstract (چکیده) — commonly used in academic theses & papers */
+  abstract?: string;
+  /** Keywords (کلیدواژه‌ها) */
+  keywords?: string;
+}
+
 export interface BookProject {
   id: string;
   name: string;
@@ -172,6 +189,7 @@ export interface BookProject {
   markdown: string;
   bibtex: string;
   cover: CoverConfig;
+  frontMatter?: FrontMatterConfig;
   activePresetId: string;
   style: BookStyleConfig;
 }
