@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates valid OpenXML with mirrorMargins, SEQ captions, multi-paragraph footnotes, and zero LRI/PDI isolates', async () => {
+  it('generates valid OpenXML with mirrorMargins, SEQ captions, auto LOT/LOF, clean BiDi parentheses, and multi-paragraph footnotes', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -19,18 +19,22 @@ describe('DOCX compiler OpenXML output', () => {
         author: 'عارف اسدی',
         year: 'دی ۱۴۰۲',
       },
-      thesis: {
-        enabled: true,
-        includeBismillah: true,
-        university: 'دانشگاه علوم پزشکی البرز',
-        includeListOfTables: true,
-        includeListOfFigures: true,
-      },
       bibtex: '',
       markdown: [
+        '---',
+        'preset: academic-alborz-thesis',
+        'title: بررسی اثر هم‌افزایی آنتی‌بیوتیکی',
+        'author: عارف اسدی',
+        'university: دانشگاه علوم پزشکی البرز',
+        'bismillah: true',
+        'toc: true',
+        'lot: auto',
+        'lof: auto',
+        '---',
+        '',
         '# فصل اول: مقدمه',
         '',
-        'این متن شامل اصطلاح لاتین (Minimum Inhibitory Concentration) و ارجاع به [@tbl:res] و پانوشت[^1] است.',
+        'این متن شامل اصطلاح لاتین (A4) و ارجاع به [@tbl:res] و پانوشت[^1] است.',
         '',
         'جدول: نتایج آزمایشگاهی {#tbl:res}',
         '| نمونه | نتیجه |',
@@ -54,9 +58,14 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toContain('SEQ جدول');
     expect(docXml).toContain('جدول ۱-۱');
     expect(docXml).toContain('نتایج آزمایشگاهی');
-    // Ensure no visible Unicode isolate markers leak into Word
+    expect(docXml).toContain('(A4)');
+    // Auto LOT should be emitted (1 table exists), Auto LOF should be omitted (0 figures exist)
+    expect(docXml).toContain('فهرست جداول');
+    expect(docXml).not.toContain('فهرست شکل‌ها');
+    // Ensure no visible Unicode isolate markers or broken \u200F( leak into Word
     expect(docXml).not.toContain('\u2066');
     expect(docXml).not.toContain('\u2069');
+    expect(docXml).not.toContain('\u200F(');
 
     expect(settingsXml).toContain('<w:mirrorMargins/>');
 
