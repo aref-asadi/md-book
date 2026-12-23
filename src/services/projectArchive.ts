@@ -3,10 +3,6 @@ import type { BookProject, FontAsset } from '../types/book';
 import { getDB, saveProject, type MediaAsset } from '../storage/db';
 import { registerFontInBrowser } from './fontVault';
 
-/**
- * Exports a complete, portable `.mdbook.zip` containing the manuscript,
- * typography config, front matter, BibTeX references, media assets, and uploaded custom fonts.
- */
 export async function exportProjectZip(project: BookProject): Promise<Blob> {
   const zip = new JSZip();
   const db = await getDB();
@@ -22,6 +18,7 @@ export async function exportProjectZip(project: BookProject): Promise<Blob> {
         activePresetId: project.activePresetId,
         cover: project.cover,
         frontMatter: project.frontMatter,
+        thesis: project.thesis,
         style: project.style,
       },
       null,
@@ -48,9 +45,6 @@ export async function exportProjectZip(project: BookProject): Promise<Blob> {
   return zip.generateAsync({ type: 'blob' });
 }
 
-/**
- * Imports a `.mdbook.zip` archive into IndexedDB and hydrates fonts.
- */
 export async function importProjectZip(file: File): Promise<BookProject> {
   const zip = await JSZip.loadAsync(file);
   const db = await getDB();
@@ -72,13 +66,13 @@ export async function importProjectZip(file: File): Promise<BookProject> {
     bibtex,
     cover: parsedConfig.cover,
     frontMatter: parsedConfig.frontMatter,
+    thesis: parsedConfig.thesis,
     activePresetId: parsedConfig.activePresetId,
     style: parsedConfig.style,
   };
 
   await saveProject(project);
 
-  // Restore media assets
   const assetFiles = Object.keys(zip.files).filter(
     (p) => p.startsWith('assets/') && !zip.files[p].dir
   );
@@ -108,7 +102,6 @@ export async function importProjectZip(file: File): Promise<BookProject> {
     await db.put('media', media);
   }
 
-  // Restore fonts
   const manifestStr = await zip.file('fonts/manifest.json')?.async('string');
   if (manifestStr) {
     const manifest: Array<Omit<FontAsset, 'buffer'>> = JSON.parse(manifestStr);

@@ -4,17 +4,26 @@ import footnotePlugin from 'markdown-it-footnote';
 import type { BookProject } from '../types/book';
 import type { MediaAsset } from '../storage/db';
 import { getMediaObjectUrl } from '../services/mediaVault';
-import { formatBibliographyEntry, processCitationsInMarkdown } from '../engine/citations';
-import { normalizeTextSegment } from '../engine/orthography';
+import { formatBibliographyEntry, isLatinBibEntry, processCitationsInMarkdown } from '../engine/citations';
+import { formatNumber, normalizeTextSegment } from '../engine/orthography';
 import { renderMathInHtml } from '../engine/mathAndFrontmatter';
+import { extractEditorialBlocks, parseAbbreviations } from '../engine/editorialBlocks';
 
 interface BookPreviewProps {
   project: BookProject;
   mediaAssets: MediaAsset[];
 }
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }) => {
-  const { style, cover, frontMatter } = project;
+  const { style, cover, frontMatter, thesis } = project;
   const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -36,8 +45,9 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
     const md = new MarkdownIt({ html: true, linkify: false }).use(footnotePlugin);
 
     const rawBody = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+    const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(rawBody);
     const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
-      rawBody,
+      markdownWithTokens,
       project.bibtex,
       style.citations.style,
       style.numerals
@@ -50,130 +60,371 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
 
     let rendered = renderMathInHtml(md.render(withBreaks));
 
+    // Inject custom editorial blocks (:::part, :::epigraph, :::summary)
+    for (const [id, blk] of editorialBlocks.entries()) {
+      let blockHtml = '';
+      if (blk.kind === 'part') {
+        blockHtml = `<div class="pv-part-divider"><div class="pv-part-label">• ${escapeHtml(blk.title || 'بخش')} •</div><div class="pv-part-title">${escapeHtml(blk.body)}</div></div>`;
+      } else if (blk.kind === 'epigraph') {
+        const lines = blk.body.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        const quoteBody = lines.length > 1 ? lines.slice(0, -1).join(' ') : blk.body;
+        const attr = lines.length > 1 ? lines[lines.length - 1] : blk.title;
+        blockHtml = `<div class="pv-epigraph"><p class="pv-epigraph-quote">${escapeHtml(quoteBody)}</p>${attr ? `<p class="pv-epigraph-attr">${escapeHtml(attr)}</p>` : ''}</div>`;
+      } else if (blk.kind === 'summary') {
+        blockHtml = `<div class="pv-summary-box"><div class="pv-summary-title">${escapeHtml(blk.title || 'خلاصه ایده')}</div><p>${escapeHtml(blk.body)}</p></div>`;
+      }
+      rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), blockHtml);
+    }
+
+    // Apply auto-numbering on headings in live preview when enabled
+    if (style.editorial.autoNumberHeadings) {
+      const counters = [0, 0, 0, 0];
+      const sep = style.language === 'fa' ? '-' : '.';
+      rendered = rendered.replace(/<(h[1-4])>([\s\S]*?)<\/\1>/g, (_m, tag: string, inner: string) => {
+        const lvl = Number(tag.slice(1));
+        counters[lvl - 1] += 1;
+        for (let k = lvl; k < 4; k++) counters[k] = 0;
+        const nums = counters.slice(0, lvl).map((n) => formatNumber(n, style.numerals));
+        return `<${tag}><span class="pv-hnum">${nums.join(sep)}. </span>${inner}</${tag}>`;
+      });
+    }
+
     for (const [path, url] of Object.entries(resolvedUrls)) {
       rendered = rendered.split(`src="${path}"`).join(`src="${url}"`);
     }
 
     const bibItems = citedEntries
-      .map(
-        (entry, idx) =>
-          `<p style="padding-inline-start:${style.citations.hangingIndentMm}mm;text-indent:-${style.citations.hangingIndentMm}mm;">${normalizeTextSegment(
-            formatBibliographyEntry(entry, style.citations.style, idx, style.numerals),
-            style
-          )}</p>`
-      )
+      .map((entry, idx) => {
+        const latin = isLatinBibEntry(entry);
+        const formatted = formatBibliographyEntry(
+          entry,
+          style.citations.style,
+          idx,
+          style.numerals
+        );
+        const text = latin ? formatted : normalizeTextSegment(formatted, style);
+        return `<p dir="${latin ? 'ltr' : style.direction}" style="text-align:${latin ? 'left' : 'inherit'};padding-inline-start:${style.citations.hangingIndentMm}mm;text-indent:-${style.citations.hangingIndentMm}mm;font-family:${latin ? `"${style.fonts.latinFallback || 'Times New Roman'}", serif` : 'inherit'};">${escapeHtml(text)}</p>`;
+      })
       .join('');
 
     const bibSection =
       citedEntries.length > 0
-        ? `<div class="pagebreak-marker"><span>بخش منابع</span></div><h1>${style.citations.bibliographyHeading}</h1>${bibItems}`
+        ? `<div class="pagebreak-marker"><span>بخش منابع</span></div><h1>${escapeHtml(style.citations.bibliographyHeading)}</h1>${bibItems}`
         : '';
 
     return { html: rendered, bibliographyHtml: bibSection };
   }, [project.markdown, project.bibtex, style, resolvedUrls]);
 
+  // Scale sheet width proportionally to real page width in mm (1mm ≈ 3.15px, clamped for viewport)
+  const sheetWidthPx = Math.round(Math.min(700, Math.max(360, style.page.widthMm * 3.15)));
+  const sheetMinHeightPx = Math.round(sheetWidthPx * (style.page.heightMm / style.page.widthMm));
   const coverUrl = cover.coverImagePath ? resolvedUrls[cover.coverImagePath] : null;
-  const paddingTop = `${Math.round(style.page.marginsMm.top * 1.4)}px`;
-  const paddingBottom = `${Math.round(style.page.marginsMm.bottom * 1.4)}px`;
-  const paddingInner = `${Math.round(style.page.marginsMm.inner * 1.4)}px`;
-  const paddingOuter = `${Math.round(style.page.marginsMm.outer * 1.4)}px`;
 
+  const paddingTop = `${Math.round(style.page.marginsMm.top * 1.45)}px`;
+  const paddingBottom = `${Math.round(style.page.marginsMm.bottom * 1.45)}px`;
+  const paddingInner = `${Math.round(style.page.marginsMm.inner * 1.45)}px`;
+  const paddingOuter = `${Math.round(style.page.marginsMm.outer * 1.45)}px`;
+
+  const abbrRows = thesis?.enabled ? parseAbbreviations(thesis.abbreviations) : [];
   const hasFrontMatter = Boolean(
     frontMatter?.copyrightText?.trim() ||
       frontMatter?.dedication?.trim() ||
-      frontMatter?.abstract?.trim()
+      frontMatter?.abstract?.trim() ||
+      frontMatter?.tocColophon?.trim() ||
+      (thesis?.enabled &&
+        (thesis.declarationText?.trim() ||
+          thesis.copyrightRulesText?.trim() ||
+          thesis.acknowledgements?.trim() ||
+          abbrRows.length > 0))
   );
+
+  const hasEnglishBack = Boolean(
+    thesis?.enabled &&
+      (thesis.englishAbstract?.trim() ||
+        thesis.englishDeclaration?.trim() ||
+        thesis.englishTitle?.trim())
+  );
+
+  // Scoped CSS reflecting every preset typographic property live
+  const dynamicPreviewCss = `
+    .pv-scoped {
+      font-family: "${style.fonts.body}", "Vazirmatn", serif;
+      font-size: ${style.body.fontSizePt}pt;
+      line-height: ${style.body.lineSpacing};
+      text-align: ${style.body.alignment === 'both' ? 'justify' : style.body.alignment};
+    }
+    .pv-scoped p {
+      margin-top: ${style.body.spaceBeforePt}pt;
+      margin-bottom: ${style.body.spaceAfterPt}pt;
+      text-indent: ${style.body.firstLineIndentMm}mm;
+    }
+    ${style.body.noIndentAfterHeading ? '.pv-scoped h1 + p, .pv-scoped h2 + p, .pv-scoped h3 + p, .pv-scoped h4 + p { text-indent: 0; }' : ''}
+    .pv-scoped h1 {
+      font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
+      font-size: ${style.headings.h1.fontSizePt}pt;
+      text-align: ${style.headings.h1.alignment === 'both' ? 'justify' : style.headings.h1.alignment};
+      font-weight: ${style.headings.h1.bold ? 700 : 400};
+      margin-top: ${style.editorial.chapterTitleOnSeparatePage ? 40 : style.headings.h1.spaceBeforePt}pt;
+      margin-bottom: ${style.headings.h1.spaceAfterPt}pt;
+      ${
+        style.editorial.chapterTitleOnSeparatePage
+          ? 'padding: 52px 16px; border: 1px dashed #cbd5e1; border-radius: 6px; background: #f8fafc;'
+          : ''
+      }
+    }
+    .pv-scoped h2 {
+      font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
+      font-size: ${style.headings.h2.fontSizePt}pt;
+      text-align: ${style.headings.h2.alignment === 'both' ? 'justify' : style.headings.h2.alignment};
+      margin-top: ${style.headings.h2.spaceBeforePt}pt;
+      margin-bottom: ${style.headings.h2.spaceAfterPt}pt;
+    }
+    .pv-scoped h3 {
+      font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
+      font-size: ${style.headings.h3.fontSizePt}pt;
+      text-align: ${style.headings.h3.alignment === 'both' ? 'justify' : style.headings.h3.alignment};
+      font-style: ${style.headings.h3.italic ? 'italic' : 'normal'};
+      margin-top: ${style.headings.h3.spaceBeforePt}pt;
+      margin-bottom: ${style.headings.h3.spaceAfterPt}pt;
+    }
+    .pv-scoped h4 {
+      font-family: "${style.fonts.heading}", "${style.fonts.body}", sans-serif;
+      font-size: ${style.headings.h4.fontSizePt}pt;
+      margin-top: ${style.headings.h4.spaceBeforePt}pt;
+      margin-bottom: ${style.headings.h4.spaceAfterPt}pt;
+    }
+    .pv-scoped table { font-size: ${style.tableFontSizePt}pt; }
+    .pv-scoped pre { font-size: ${style.codeFontSizePt}pt; font-family: "${style.fonts.monospace}", monospace; }
+    .pv-scoped .footnotes {
+      margin-top: 24px;
+      padding-top: 8px;
+      border-top: 1px solid #94a3b8;
+      font-family: "${style.fonts.footnote}", "${style.fonts.body}", serif;
+      font-size: ${style.citations.footnoteFontSizePt}pt;
+      line-height: ${style.citations.footnoteLineSpacing};
+    }
+    .pv-scoped .footnotes p { text-indent: 0; }
+  `;
 
   return (
     <div className="preview-pane">
+      <style>{dynamicPreviewCss}</style>
+
+      <div className="preview-geometry-badge">
+        <span>
+          قطع: {style.page.presetName} ({style.page.widthMm}×{style.page.heightMm} mm)
+        </span>
+        <span>•</span>
+        <span>
+          فونت: {style.fonts.body} ({style.body.fontSizePt}pt)
+        </span>
+        <span>•</span>
+        <span>
+          حاشیه: {style.page.marginsMm.top}/{style.page.marginsMm.bottom}/{style.page.marginsMm.inner}/{style.page.marginsMm.outer} mm
+        </span>
+      </div>
+
+      {thesis?.enabled && thesis.includeBismillah && (
+        <div
+          className="book-sheet cover-sheet"
+          dir="rtl"
+          style={{
+            maxWidth: sheetWidthPx,
+            minHeight: Math.round(sheetMinHeightPx * 0.65),
+            fontFamily: `"${style.fonts.heading}", "Vazirmatn", serif`,
+          }}
+        >
+          <div style={{ fontSize: '20pt', fontWeight: 700 }}>بسم الله الرحمن الرحیم</div>
+        </div>
+      )}
+
       {cover.enabled && (
         <div
           className="book-sheet cover-sheet"
           dir={style.direction}
-          style={{ fontFamily: `"${style.fonts.heading}", "${style.fonts.body}", sans-serif` }}
+          style={{
+            maxWidth: sheetWidthPx,
+            minHeight: Math.round(sheetMinHeightPx * 0.78),
+            padding: cover.fullImageOnly && coverUrl ? 0 : undefined,
+            fontFamily: `"${style.fonts.heading}", "${style.fonts.body}", sans-serif`,
+          }}
         >
-          {coverUrl && (
+          {cover.fullImageOnly && coverUrl ? (
             <img
               src={coverUrl}
               alt="جلد کتاب"
-              style={{ maxHeight: 240, marginBottom: 24, borderRadius: 4 }}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
-          )}
-          <h1 style={{ fontSize: '28pt', margin: '0 0 12px' }}>{cover.title || project.name}</h1>
-          {cover.subtitle && (
-            <p style={{ fontSize: '15pt', color: '#475569', margin: '0 0 36px' }}>
-              {cover.subtitle}
-            </p>
-          )}
-          {cover.author && (
-            <p style={{ fontSize: '14pt', fontWeight: 700, margin: '24px 0 8px' }}>
-              {cover.author}
-            </p>
-          )}
-          {(cover.publisher || cover.year) && (
-            <p style={{ fontSize: '11pt', color: '#64748b', marginTop: 32 }}>
-              {[cover.publisher, cover.year].filter(Boolean).join(' — ')}
-            </p>
+          ) : thesis?.enabled ? (
+            <>
+              {coverUrl && (
+                <img
+                  src={coverUrl}
+                  alt="لوگو دانشگاه"
+                  style={{ width: 64, height: 64, objectFit: 'contain', marginBottom: 12 }}
+                />
+              )}
+              {thesis.university && <div style={{ fontWeight: 700 }}>{thesis.university}</div>}
+              {thesis.faculty && <div style={{ fontWeight: 700 }}>{thesis.faculty}</div>}
+              {thesis.degree && (
+                <div style={{ margin: '6px 0 24px', color: '#334155' }}>{thesis.degree}</div>
+              )}
+              <div style={{ fontSize: '11pt', color: '#64748b' }}>عنوان:</div>
+              <h1 style={{ fontSize: '18pt', margin: '6px 0 24px' }}>
+                {cover.title || project.name}
+              </h1>
+              {thesis.supervisor && (
+                <div style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: '10pt', color: '#64748b' }}>استاد راهنما:</div>
+                  <strong>{thesis.supervisor}</strong>
+                </div>
+              )}
+              {thesis.advisor && (
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ fontSize: '10pt', color: '#64748b' }}>استاد مشاور:</div>
+                  <strong>{thesis.advisor}</strong>
+                </div>
+              )}
+              {cover.author && (
+                <div style={{ marginBottom: 18 }}>
+                  <div style={{ fontSize: '10pt', color: '#64748b' }}>نگارنده:</div>
+                  <strong>{cover.author}</strong>
+                </div>
+              )}
+              {(cover.year || thesis.registerNumber) && (
+                <div style={{ fontSize: '10.5pt', color: '#475569', marginTop: 12 }}>
+                  {cover.year} {thesis.registerNumber ? `• شماره پایان‌نامه: ${thesis.registerNumber}` : ''}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {coverUrl && (
+                <img
+                  src={coverUrl}
+                  alt="جلد کتاب"
+                  style={{ maxHeight: 240, marginBottom: 24, borderRadius: 4 }}
+                />
+              )}
+              <h1 style={{ fontSize: '26pt', margin: '0 0 12px' }}>
+                {cover.title || project.name}
+              </h1>
+              {cover.subtitle && (
+                <p style={{ fontSize: '14pt', color: '#475569', margin: '0 0 32px' }}>
+                  {cover.subtitle}
+                </p>
+              )}
+              {cover.author && (
+                <p style={{ fontSize: '13pt', fontWeight: 700, margin: '20px 0 8px' }}>
+                  {cover.author}
+                </p>
+              )}
+              {(cover.publisher || cover.year) && (
+                <p style={{ fontSize: '10.5pt', color: '#64748b', marginTop: 28 }}>
+                  {[cover.publisher, cover.year].filter(Boolean).join(' — ')}
+                </p>
+              )}
+            </>
           )}
         </div>
       )}
 
       {hasFrontMatter && (
         <div
-          className="book-sheet"
+          className="book-sheet pv-scoped"
           dir={style.direction}
           style={{
-            fontFamily: `"${style.fonts.body}", "Vazirmatn", serif`,
-            fontSize: `${Math.max(10, style.body.fontSizePt - 1)}pt`,
-            lineHeight: style.body.lineSpacing,
+            maxWidth: sheetWidthPx,
             paddingTop,
             paddingBottom,
             paddingInlineStart: paddingInner,
             paddingInlineEnd: paddingOuter,
           }}
         >
+          {thesis?.enabled && thesis.declarationText?.trim() && (
+            <div style={{ marginBottom: 24 }}>
+              <h3 style={{ textAlign: 'center' }}>اظهارنامه دانشجو</h3>
+              <p style={{ textIndent: 0 }}>{thesis.declarationText}</p>
+            </div>
+          )}
+          {thesis?.enabled && thesis.copyrightRulesText?.trim() && (
+            <div style={{ marginBottom: 24 }}>
+              <h3 style={{ textAlign: 'center' }}>حق چاپ، نشر و مالکیت معنوی</h3>
+              <p style={{ textIndent: 0, whiteSpace: 'pre-line' }}>{thesis.copyrightRulesText}</p>
+            </div>
+          )}
           {frontMatter?.copyrightText?.trim() && (
             <div style={{ marginBottom: 20, color: '#475569', whiteSpace: 'pre-line' }}>
               {frontMatter.copyrightText}
             </div>
           )}
           {frontMatter?.dedication?.trim() && (
-            <div
-              style={{
-                textAlign: 'center',
-                fontStyle: 'italic',
-                margin: '32px 0',
-                fontSize: `${style.body.fontSizePt + 1}pt`,
-              }}
-            >
+            <div style={{ textAlign: 'center', fontStyle: 'italic', margin: '24px 0' }}>
               {frontMatter.dedication}
             </div>
           )}
+          {thesis?.enabled && thesis.acknowledgements?.trim() && (
+            <div style={{ marginBottom: 24 }}>
+              <h3 style={{ textAlign: 'center' }}>سپاسگزاری</h3>
+              <p style={{ textIndent: 0 }}>{thesis.acknowledgements}</p>
+            </div>
+          )}
           {frontMatter?.abstract?.trim() && (
-            <div>
+            <div style={{ marginBottom: 24 }}>
               <h2 style={{ textAlign: 'center', marginBottom: 10 }}>
                 {style.language === 'fa' ? 'چکیده' : 'Abstract'}
               </h2>
-              <p style={{ textAlign: 'justify' }}>{frontMatter.abstract}</p>
+              <p style={{ textIndent: 0 }}>{frontMatter.abstract}</p>
               {frontMatter.keywords?.trim() && (
-                <p>
+                <p style={{ textIndent: 0 }}>
                   <strong>{style.language === 'fa' ? 'کلیدواژه‌ها: ' : 'Keywords: '}</strong>
                   {frontMatter.keywords}
                 </p>
               )}
             </div>
           )}
+          {abbrRows.length > 0 && (
+            <div style={{ marginBottom: 24 }}>
+              <h3 style={{ textAlign: 'center' }}>فهرست علائم و اختصارات</h3>
+              <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <tbody>
+                  {abbrRows.map((r, i) => (
+                    <tr key={`${r.symbol}-${i}`}>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '4px 8px', fontWeight: 700, textAlign: 'left' }}>
+                        {r.symbol}
+                      </td>
+                      <td style={{ border: '1px solid #cbd5e1', padding: '4px 8px', textAlign: 'left' }}>
+                        {r.meaning}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {frontMatter?.tocColophon?.trim() && (
+            <div
+              style={{
+                borderTop: '1px solid #cbd5e1',
+                paddingTop: 12,
+                textAlign: 'center',
+                fontSize: '9.5pt',
+                color: '#475569',
+                whiteSpace: 'pre-line',
+              }}
+            >
+              {frontMatter.tocColophon}
+            </div>
+          )}
         </div>
       )}
 
       <div
-        className="book-sheet preview-content"
+        className="book-sheet preview-content pv-scoped"
         dir={style.direction}
         style={{
-          fontFamily: `"${style.fonts.body}", "Vazirmatn", serif`,
-          fontSize: `${style.body.fontSizePt}pt`,
-          lineHeight: style.body.lineSpacing,
-          textAlign: style.body.alignment === 'both' ? 'justify' : style.body.alignment,
+          maxWidth: sheetWidthPx,
+          minHeight: Math.round(sheetMinHeightPx * 0.85),
           paddingTop,
           paddingBottom,
           paddingInlineStart: paddingInner,
@@ -181,6 +432,55 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, mediaAssets }
         }}
         dangerouslySetInnerHTML={{ __html: html + bibliographyHtml }}
       />
+
+      {hasEnglishBack && thesis && (
+        <div
+          className="book-sheet"
+          dir="ltr"
+          style={{
+            maxWidth: sheetWidthPx,
+            fontFamily: `"${style.fonts.latinFallback || 'Times New Roman'}", serif`,
+            fontSize: '11.5pt',
+            lineHeight: 1.5,
+            textAlign: 'justify',
+            paddingTop,
+            paddingBottom,
+            paddingInlineStart: paddingInner,
+            paddingInlineEnd: paddingOuter,
+          }}
+        >
+          {thesis.englishAbstract?.trim() && (
+            <div style={{ marginBottom: 20 }}>
+              <h3>Abstract</h3>
+              <p>{thesis.englishAbstract}</p>
+              {thesis.englishKeywords?.trim() && (
+                <p>
+                  <strong>Keywords: </strong>
+                  {thesis.englishKeywords}
+                </p>
+              )}
+            </div>
+          )}
+          {thesis.englishDeclaration?.trim() && (
+            <div style={{ marginBottom: 20 }}>
+              <h3 style={{ textAlign: 'center' }}>Declaration</h3>
+              <p>{thesis.englishDeclaration}</p>
+            </div>
+          )}
+          {thesis.englishTitle?.trim() && (
+            <div style={{ textAlign: 'center', marginTop: 28, borderTop: '1px dashed #cbd5e1', paddingTop: 20 }}>
+              {thesis.englishUniversity && <div><strong>{thesis.englishUniversity}</strong></div>}
+              {thesis.englishFaculty && <div>{thesis.englishFaculty}</div>}
+              {thesis.englishDegree && <div style={{ margin: '6px 0 16px' }}>{thesis.englishDegree}</div>}
+              <h2 style={{ margin: '12px 0 16px' }}>{thesis.englishTitle}</h2>
+              {thesis.englishSupervisor && <div>Supervisor: {thesis.englishSupervisor}</div>}
+              {thesis.englishAdvisor && <div>Advisor: {thesis.englishAdvisor}</div>}
+              {thesis.englishAuthor && <div style={{ marginTop: 10 }}><strong>By: {thesis.englishAuthor}</strong></div>}
+              {thesis.englishYear && <div style={{ marginTop: 8 }}>{thesis.englishYear}</div>}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

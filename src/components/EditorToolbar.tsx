@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import {
   Bold,
   BookMarked,
+  Bookmark,
   Code,
   FileUp,
   Heading1,
@@ -9,9 +10,11 @@ import {
   Heading3,
   ImagePlus,
   Italic,
+  Lightbulb,
   Quote,
   SeparatorHorizontal,
   Sigma,
+  Sparkles,
   StickyNote,
   Table,
 } from 'lucide-react';
@@ -36,7 +39,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
         type="button"
         className="tool-btn"
         title="تیتر فصل (H1)"
-        onClick={() => onInsertSnippet('\n# ', '\n', 'عنوان فصل')}
+        onClick={() => onInsertSnippet('\n# ', '\n', 'فصل اول: عنوان فصل')}
       >
         <Heading1 size={15} />
       </button>
@@ -129,6 +132,47 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       >
         <BookMarked size={15} />
         <span>رفرنس</span>
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
+        title="درج جداکننده بخش کتاب (:::part)"
+        onClick={() =>
+          onInsertSnippet('\n:::part بخش اول\n', '\n:::\n', 'عنوان بخش اول کتاب')
+        }
+      >
+        <Bookmark size={14} />
+        <span>بخش</span>
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
+        title="درج نقل‌قول آغازین فصل (:::epigraph)"
+        onClick={() =>
+          onInsertSnippet(
+            '\n:::epigraph\n',
+            '\n— نام گوینده\n:::\n',
+            'جمله قصار یا نقل‌قول آغازین فصل...'
+          )
+        }
+      >
+        <Sparkles size={14} />
+        <span>آغاز فصل</span>
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
+        title="درج باکس خلاصه ایده (:::summary)"
+        onClick={() =>
+          onInsertSnippet(
+            '\n:::summary خلاصه ایده\n',
+            '\n:::\n',
+            'چکیده کلیدی این فصل برای خواننده...'
+          )
+        }
+      >
+        <Lightbulb size={14} />
+        <span>خلاصه ایده</span>
       </button>
       <button
         type="button"

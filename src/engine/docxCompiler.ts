@@ -41,10 +41,10 @@ import { formatNumber, normalizeTextSegment } from './orthography';
 import { formatBibliographyEntry, isLatinBibEntry, processCitationsInMarkdown } from './citations';
 import { postProcessDocxBlob } from './docxPostProcessor';
 import { latexToDocxMath } from './mathToOmml';
+import { extractEditorialBlocks, parseAbbreviations } from './editorialBlocks';
 
 type MdToken = ReturnType<MarkdownIt['parse']>[number];
 
-// OpenXML unit conversions (see AGENTS.md)
 const mmToTwips = (mm: number): number => Math.round(mm * 56.6929133858);
 const ptToTwips = (pt: number): number => Math.round(pt * 20);
 const ptToHalfPoints = (pt: number): number => Math.round(pt * 2);
@@ -156,12 +156,6 @@ function createTextRun(
   });
 }
 
-/**
- * Splits RTL prose containing embedded Latin words/phrases into separate TextRuns
- * using `style.fonts.latinFallback` and native Word `rightToLeft: false` (never emits
- * U+2066/U+2069 LRI/PDI characters which Word renders as visible boxes in PDF).
- * Uses invisible RLM (\u200F) only on RTL parentheses so `(A4 دانشگاهی)` stays oriented.
- */
 function createBidiTextRuns(
   text: string,
   style: BookStyleConfig,
@@ -557,22 +551,26 @@ export async function compileProjectToDocx(
   mediaAssets: MediaAsset[],
   options: CompileOptions = { includeToc: true }
 ): Promise<Blob> {
-  const { style, cover, frontMatter } = project;
+  const { style, cover, frontMatter, thesis } = project;
   const isRtl = style.direction === 'rtl';
   const mediaMap = new Map(mediaAssets.map((m) => [m.path, m]));
 
+  // 1. Strip frontmatter, extract editorial blocks (:::part, :::epigraph, :::summary), process citations & footnotes
   const rawBody = stripFrontmatter(project.markdown);
+  const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(rawBody);
   const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
-    rawBody,
+    markdownWithTokens,
     project.bibtex,
     style.citations.style,
     style.numerals
   );
   const { bodyMarkdown, footnotesByLabel } = extractFootnotes(processedMarkdown);
 
+  // 2. Parse Markdown to tokens
   const md = new MarkdownIt({ html: true, linkify: false, typographer: false }).use(footnotePlugin);
   const tokens = md.parse(bodyMarkdown, {});
 
+  // 3. Build body chunks
   const splitOnOddChapter = style.editorial.chapterStartsOnOddPage;
   const chapterChunks: Array<Array<Paragraph | Table>> = [[]];
   let currentChunk = chapterChunks[0];
@@ -595,6 +593,142 @@ export async function compileProjectToDocx(
   while (i < tokens.length) {
     const token = tokens[i];
 
+    // Custom Editorial Container Blocks (:::part, :::epigraph, :::summary)
+    if (token.type === 'html_block') {
+      const blockMatch = token.content.match(/<!--\s*(MDBOOK_BLOCK_\d+)\s*-->/);
+      if (blockMatch && editorialBlocks.has(blockMatch[1])) {
+        const blk = editorialBlocks.get(blockMatch[1])!;
+        if (blk.kind === 'part') {
+          currentChunk.push(
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: AlignmentType.CENTER,
+              pageBreakBefore: true,
+              spacing: { before: ptToTwips(160), after: ptToTwips(14) },
+              children: [
+                createTextRun(`• ${blk.title || (style.language === 'fa' ? 'بخش' : 'Part')} •`, style, {
+                  fontFamily: style.fonts.heading,
+                  sizePt: Math.max(14, style.headings.h2.fontSizePt),
+                  bold: true,
+                  color: '475569',
+                }),
+              ],
+            }),
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: AlignmentType.CENTER,
+              spacing: { after: ptToTwips(24) },
+              children: createBidiTextRuns(blk.body, style, {
+                fontFamily: style.fonts.heading,
+                sizePt: style.headings.h1.fontSizePt + 4,
+                bold: true,
+              }),
+            }),
+            new Paragraph({ children: [new PageBreak()] })
+          );
+        } else if (blk.kind === 'epigraph') {
+          const lines = blk.body.split(/\r?\n/).filter((l) => l.trim().length > 0);
+          const quoteBody = lines.length > 1 ? lines.slice(0, -1).join(' ') : blk.body;
+          const attribution = lines.length > 1 ? lines[lines.length - 1] : blk.title;
+
+          currentChunk.push(
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: AlignmentType.CENTER,
+              spacing: { before: ptToTwips(8), after: ptToTwips(4), line: 280 },
+              indent: { left: mmToTwips(14), right: mmToTwips(14) },
+              children: createBidiTextRuns(quoteBody, style, {
+                sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
+                italics: true,
+                color: '334155',
+              }),
+            })
+          );
+          if (attribution) {
+            currentChunk.push(
+              new Paragraph({
+                bidirectional: isRtl,
+                alignment: AlignmentType.CENTER,
+                spacing: { after: ptToTwips(14) },
+                children: createBidiTextRuns(attribution, style, {
+                  sizePt: Math.max(9, style.body.fontSizePt - 1),
+                  bold: true,
+                  color: '64748B',
+                }),
+              })
+            );
+          }
+        } else if (blk.kind === 'summary') {
+          currentChunk.push(
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: mapAlignment(style.body.alignment, isRtl),
+              keepNext: true,
+              spacing: { before: ptToTwips(10), after: ptToTwips(4) },
+              indent: { left: mmToTwips(4), right: mmToTwips(4) },
+              shading: { type: ShadingType.CLEAR, fill: 'F1F5F9', color: 'auto' },
+              border: {
+                top: { color: '94A3B8', size: 6, style: BorderStyle.SINGLE },
+                right: isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
+                left: !isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
+              },
+              children: [
+                createTextRun(blk.title || (style.language === 'fa' ? 'خلاصه ایده' : 'Key Idea'), style, {
+                  fontFamily: style.fonts.heading,
+                  sizePt: style.body.fontSizePt + 0.5,
+                  bold: true,
+                  color: '0F172A',
+                }),
+              ],
+            }),
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: mapAlignment(style.body.alignment, isRtl),
+              spacing: {
+                before: ptToTwips(2),
+                after: ptToTwips(14),
+                line: Math.round(style.body.lineSpacing * 230),
+              },
+              indent: { left: mmToTwips(4), right: mmToTwips(4) },
+              shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
+              border: {
+                bottom: { color: '94A3B8', size: 6, style: BorderStyle.SINGLE },
+                right: isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
+                left: !isRtl ? { color: '334155', size: 16, style: BorderStyle.SINGLE } : undefined,
+              },
+              children: createBidiTextRuns(blk.body, style, {
+                sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
+                color: '1E293B',
+              }),
+            })
+          );
+        }
+        justAfterHeading = true;
+        i += 1;
+        continue;
+      }
+    }
+
+    // Ornamental section divider `***` (hr token)
+    if (token.type === 'hr') {
+      currentChunk.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(12), after: ptToTwips(12) },
+          children: [
+            createTextRun('*   *   *', style, {
+              sizePt: style.body.fontSizePt,
+              color: '64748B',
+            }),
+          ],
+        })
+      );
+      justAfterHeading = true;
+      i += 1;
+      continue;
+    }
+
+    // Manual page break
     if (
       (token.type === 'html_block' && /<!--\s*pagebreak\s*-->/i.test(token.content)) ||
       (token.type === 'paragraph_open' &&
@@ -606,6 +740,7 @@ export async function compileProjectToDocx(
       continue;
     }
 
+    // Headings H1–H4
     if (token.type === 'heading_open') {
       const levelNum = Math.min(4, Math.max(1, Number(token.tag.replace('h', '')))) as 1 | 2 | 3 | 4;
       const inlineToken = tokens[i + 1];
@@ -635,6 +770,7 @@ export async function compileProjectToDocx(
       continue;
     }
 
+    // Paragraph (display math, standalone figure, or prose)
     if (token.type === 'paragraph_open') {
       const inlineToken = tokens[i + 1];
       const inlineText = inlineToken?.content?.trim() ?? '';
@@ -679,6 +815,7 @@ export async function compileProjectToDocx(
               : `Figure ${figNumberStr}: ${alt}`;
 
           const captionPara = new Paragraph({
+            style: 'Caption',
             bidirectional: isRtl,
             alignment: AlignmentType.CENTER,
             spacing: { before: ptToTwips(4), after: ptToTwips(12) },
@@ -808,7 +945,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Code block (pure LTR, no U+2066/U+2069 control chars)
     if (token.type === 'fence' || token.type === 'code_block') {
       const lines = token.content.replace(/\n$/, '').split('\n');
       const codeRuns: TextRun[] = [];
@@ -908,6 +1044,7 @@ export async function compileProjectToDocx(
           : formatNumber(tableCount, style.numerals);
 
       const tableCaption = new Paragraph({
+        style: 'Caption',
         bidirectional: isRtl,
         alignment: AlignmentType.CENTER,
         keepNext: style.editorial.tableCaptionPosition === 'above',
@@ -945,6 +1082,7 @@ export async function compileProjectToDocx(
     i += 1;
   }
 
+  // 4. Append Bibliography section
   if (citedEntries.length > 0) {
     currentChunk.push(
       new Paragraph({
@@ -1004,6 +1142,7 @@ export async function compileProjectToDocx(
     });
   }
 
+  // 5. Build native OpenXML Footnotes map
   const footnotes: Record<number, { children: Paragraph[] }> = {};
   footnotesByLabel.forEach((fn) => {
     footnotes[fn.id] = {
@@ -1021,6 +1160,7 @@ export async function compileProjectToDocx(
     };
   });
 
+  // 6. Assemble Document Sections
   const sections: ISectionOptions[] = [];
   const pageSize = {
     width: mmToTwips(style.page.widthMm),
@@ -1035,96 +1175,430 @@ export async function compileProjectToDocx(
     footer: mmToTwips(style.page.marginsMm.footerDistance),
   };
 
-  if (cover.enabled) {
-    const coverChildren: Paragraph[] = [];
-    if (cover.coverImagePath && mediaMap.has(cover.coverImagePath)) {
-      const coverMedia = mediaMap.get(cover.coverImagePath)!;
-      const aspect = coverMedia.height > 0 ? coverMedia.width / coverMedia.height : 0.7;
-      const w = Math.min(coverMedia.width, maxImgWidthPx * 0.75);
-      coverChildren.push(
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { before: ptToTwips(20), after: ptToTwips(24) },
-          children: [
-            new ImageRun({
-              data: new Uint8Array(coverMedia.buffer),
-              transformation: { width: w, height: Math.round(w / aspect) },
-              type: detectImageType(coverMedia.mimeType),
-            }),
-          ],
-        })
-      );
-    }
-
-    coverChildren.push(
-      new Paragraph({
-        bidirectional: isRtl,
-        alignment: AlignmentType.CENTER,
-        spacing: { before: ptToTwips(cover.coverImagePath ? 16 : 120), after: ptToTwips(16) },
-        children: createBidiTextRuns(cover.title || project.name, style, {
-          fontFamily: style.fonts.heading,
-          sizePt: 26,
-          bold: true,
-        }),
-      })
-    );
-
-    if (cover.subtitle) {
-      coverChildren.push(
-        new Paragraph({
-          bidirectional: isRtl,
-          alignment: AlignmentType.CENTER,
-          spacing: { after: ptToTwips(32) },
-          children: createBidiTextRuns(cover.subtitle, style, {
-            fontFamily: style.fonts.heading,
-            sizePt: 15,
-            color: '475569',
-          }),
-        })
-      );
-    }
-
-    if (cover.author) {
-      coverChildren.push(
-        new Paragraph({
-          bidirectional: isRtl,
-          alignment: AlignmentType.CENTER,
-          spacing: { before: ptToTwips(48), after: ptToTwips(12) },
-          children: createBidiTextRuns(cover.author, style, {
-            fontFamily: style.fonts.body,
-            sizePt: 14,
-            bold: true,
-          }),
-        })
-      );
-    }
-
-    if (cover.publisher || cover.year) {
-      const imprint = [cover.publisher, cover.year].filter(Boolean).join(' — ');
-      coverChildren.push(
-        new Paragraph({
-          bidirectional: isRtl,
-          alignment: AlignmentType.CENTER,
-          spacing: { before: ptToTwips(64) },
-          children: createBidiTextRuns(imprint, style, {
-            fontFamily: style.fonts.body,
-            sizePt: 11,
-            color: '64748B',
-          }),
-        })
-      );
-    }
-
+  // 6a. Optional Bismillah page (Thesis)
+  if (thesis?.enabled && thesis.includeBismillah) {
     sections.push({
       properties: {
         type: SectionType.NEXT_PAGE,
         page: { size: pageSize, margin: pageMargins },
       },
-      children: coverChildren,
+      children: [
+        new Paragraph({
+          bidirectional: true,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(210) },
+          children: [
+            createTextRun('بسم الله الرحمن الرحیم', style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 22,
+              bold: true,
+            }),
+          ],
+        }),
+      ],
     });
   }
 
-  const frontMatterChildren: Array<Paragraph | TableOfContents> = [];
+  // 6b. Cover / Official Thesis Title Page
+  if (cover.enabled) {
+    const coverChildren: Paragraph[] = [];
+    const coverMedia = cover.coverImagePath ? mediaMap.get(cover.coverImagePath) : undefined;
+
+    if (cover.fullImageOnly && coverMedia) {
+      // Full-bleed cover image only (StartupLab style)
+      const fullWidthPx = mmToPixels96Dpi(style.page.widthMm);
+      const fullHeightPx = mmToPixels96Dpi(style.page.heightMm);
+      coverChildren.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0 },
+          children: [
+            new ImageRun({
+              data: new Uint8Array(coverMedia.buffer),
+              transformation: { width: fullWidthPx, height: fullHeightPx },
+              type: detectImageType(coverMedia.mimeType),
+            }),
+          ],
+        })
+      );
+      sections.push({
+        properties: {
+          type: SectionType.NEXT_PAGE,
+          page: {
+            size: pageSize,
+            margin: { top: 0, bottom: 0, left: 0, right: 0 },
+          },
+        },
+        children: coverChildren,
+      });
+    } else if (thesis?.enabled) {
+      // Official Thesis Persian Title Page (Alborz Appendix 2/4)
+      if (coverMedia) {
+        const logoPx = mmToPixels96Dpi(22);
+        coverChildren.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: ptToTwips(12), after: ptToTwips(10) },
+            children: [
+              new ImageRun({
+                data: new Uint8Array(coverMedia.buffer),
+                transformation: { width: logoPx, height: logoPx },
+                type: detectImageType(coverMedia.mimeType),
+              }),
+            ],
+          })
+        );
+      }
+
+      if (thesis.university) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(6) },
+            children: [
+              createTextRun(thesis.university, style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 14,
+                bold: true,
+              }),
+            ],
+          })
+        );
+      }
+      if (thesis.faculty) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(6) },
+            children: [
+              createTextRun(thesis.faculty, style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 14,
+                bold: true,
+              }),
+            ],
+          })
+        );
+      }
+      if (thesis.degree) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(32) },
+            children: [
+              createTextRun(thesis.degree, style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 14,
+                bold: true,
+              }),
+            ],
+          })
+        );
+      }
+
+      coverChildren.push(
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { after: ptToTwips(8) },
+          children: [
+            createTextRun('عنوان:', style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 14,
+              bold: true,
+            }),
+          ],
+        }),
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { after: ptToTwips(36) },
+          children: createBidiTextRuns(cover.title || project.name, style, {
+            fontFamily: style.fonts.heading,
+            sizePt: 16,
+            bold: true,
+          }),
+        })
+      );
+
+      if (thesis.supervisor) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(4) },
+            children: [
+              createTextRun('استاد راهنما:', style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 14,
+                bold: true,
+              }),
+            ],
+          }),
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(16) },
+            children: createBidiTextRuns(thesis.supervisor, style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 14,
+              bold: true,
+            }),
+          })
+        );
+      }
+
+      if (thesis.advisor) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(4) },
+            children: [
+              createTextRun('استاد مشاور:', style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 12,
+                bold: true,
+              }),
+            ],
+          }),
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(24) },
+            children: createBidiTextRuns(thesis.advisor, style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 12,
+              bold: true,
+            }),
+          })
+        );
+      }
+
+      if (cover.author) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(4) },
+            children: [
+              createTextRun('نگارنده:', style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 14,
+                bold: true,
+              }),
+            ],
+          }),
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(28) },
+            children: createBidiTextRuns(cover.author, style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 14,
+              bold: true,
+            }),
+          })
+        );
+      }
+
+      if (cover.year) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(6) },
+            children: [
+              createTextRun(cover.year, style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 12,
+                bold: true,
+              }),
+            ],
+          })
+        );
+      }
+      if (thesis.registerNumber) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            children: [
+              createTextRun(`شماره پایان‌نامه: ${thesis.registerNumber}`, style, {
+                fontFamily: style.fonts.heading,
+                sizePt: 12,
+                bold: true,
+              }),
+            ],
+          })
+        );
+      }
+
+      sections.push({
+        properties: {
+          type: SectionType.NEXT_PAGE,
+          page: { size: pageSize, margin: pageMargins },
+        },
+        children: coverChildren,
+      });
+    } else {
+      // Standard Book Cover Page
+      if (coverMedia) {
+        const aspect = coverMedia.height > 0 ? coverMedia.width / coverMedia.height : 0.7;
+        const w = Math.min(coverMedia.width, maxImgWidthPx * 0.75);
+        coverChildren.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: ptToTwips(20), after: ptToTwips(24) },
+            children: [
+              new ImageRun({
+                data: new Uint8Array(coverMedia.buffer),
+                transformation: { width: w, height: Math.round(w / aspect) },
+                type: detectImageType(coverMedia.mimeType),
+              }),
+            ],
+          })
+        );
+      }
+
+      coverChildren.push(
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(coverMedia ? 16 : 120), after: ptToTwips(16) },
+          children: createBidiTextRuns(cover.title || project.name, style, {
+            fontFamily: style.fonts.heading,
+            sizePt: 26,
+            bold: true,
+          }),
+        })
+      );
+
+      if (cover.subtitle) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { after: ptToTwips(32) },
+            children: createBidiTextRuns(cover.subtitle, style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 15,
+              color: '475569',
+            }),
+          })
+        );
+      }
+
+      if (cover.author) {
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { before: ptToTwips(48), after: ptToTwips(12) },
+            children: createBidiTextRuns(cover.author, style, {
+              fontFamily: style.fonts.body,
+              sizePt: 14,
+              bold: true,
+            }),
+          })
+        );
+      }
+
+      if (cover.publisher || cover.year) {
+        const imprint = [cover.publisher, cover.year].filter(Boolean).join(' — ');
+        coverChildren.push(
+          new Paragraph({
+            bidirectional: isRtl,
+            alignment: AlignmentType.CENTER,
+            spacing: { before: ptToTwips(64) },
+            children: createBidiTextRuns(imprint, style, {
+              fontFamily: style.fonts.body,
+              sizePt: 11,
+              color: '64748B',
+            }),
+          })
+        );
+      }
+
+      sections.push({
+        properties: {
+          type: SectionType.NEXT_PAGE,
+          page: { size: pageSize, margin: pageMargins },
+        },
+        children: coverChildren,
+      });
+    }
+  }
+
+  // 6c. Front Matter Section (Thesis Declaration/Copyright/Acknowledgements/Abbreviations + Book Colophon/Dedication/Abstract + TOC/LOT/LOF)
+  const frontMatterChildren: Array<Paragraph | Table | TableOfContents> = [];
+
+  if (thesis?.enabled && thesis.declarationText?.trim()) {
+    frontMatterChildren.push(
+      new Paragraph({
+        bidirectional: isRtl,
+        alignment: AlignmentType.CENTER,
+        spacing: { before: ptToTwips(16), after: ptToTwips(16) },
+        children: [
+          createTextRun('اظهارنامه دانشجو', style, {
+            fontFamily: style.fonts.heading,
+            sizePt: 16,
+            bold: true,
+          }),
+        ],
+      }),
+      new Paragraph({
+        bidirectional: isRtl,
+        alignment: AlignmentType.BOTH,
+        spacing: { after: ptToTwips(24), line: Math.round(style.body.lineSpacing * 240) },
+        children: createBidiTextRuns(thesis.declarationText.trim(), style),
+      }),
+      new Paragraph({
+        bidirectional: isRtl,
+        alignment: AlignmentType.END,
+        spacing: { before: ptToTwips(32) },
+        children: [
+          createTextRun(`امضای دانشجو: ${cover.author || '.................'}    تاریخ: ${cover.year || '..........'}`, style),
+        ],
+      }),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
+  if (thesis?.enabled && thesis.copyrightRulesText?.trim()) {
+    frontMatterChildren.push(
+      new Paragraph({
+        bidirectional: isRtl,
+        alignment: AlignmentType.CENTER,
+        spacing: { before: ptToTwips(16), after: ptToTwips(16) },
+        children: [
+          createTextRun('حق چاپ، نشر و مالکیت معنوی پایان‌نامه', style, {
+            fontFamily: style.fonts.heading,
+            sizePt: 16,
+            bold: true,
+          }),
+        ],
+      }),
+      ...thesis.copyrightRulesText
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map(
+          (line) =>
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: AlignmentType.BOTH,
+              spacing: { after: ptToTwips(8), line: Math.round(style.body.lineSpacing * 240) },
+              children: createBidiTextRuns(line.trim(), style),
+            })
+        ),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
   if (frontMatter?.copyrightText?.trim()) {
     frontMatterChildren.push(
       new Paragraph({
@@ -1140,19 +1614,57 @@ export async function compileProjectToDocx(
     );
   }
 
-  if (frontMatter?.dedication?.trim()) {
-    frontMatterChildren.push(
-      new Paragraph({
-        bidirectional: isRtl,
-        alignment: AlignmentType.CENTER,
-        spacing: { before: ptToTwips(140), after: ptToTwips(24), line: 340 },
-        children: createBidiTextRuns(frontMatter.dedication.trim(), style, {
-          sizePt: style.body.fontSizePt + 1,
-          italics: true,
+  if (frontMatter?.dedication?.trim() || (thesis?.enabled && thesis.acknowledgements?.trim())) {
+    if (frontMatter?.dedication?.trim()) {
+      frontMatterChildren.push(
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(48), after: ptToTwips(12) },
+          children: [
+            createTextRun(style.language === 'fa' ? 'تقدیم به' : 'Dedication', style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 15,
+              bold: true,
+            }),
+          ],
         }),
-      }),
-      new Paragraph({ children: [new PageBreak()] })
-    );
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { after: ptToTwips(28), line: 340 },
+          children: createBidiTextRuns(frontMatter.dedication.trim(), style, {
+            sizePt: style.body.fontSizePt,
+            italics: true,
+          }),
+        })
+      );
+    }
+
+    if (thesis?.enabled && thesis.acknowledgements?.trim()) {
+      frontMatterChildren.push(
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(24), after: ptToTwips(12) },
+          children: [
+            createTextRun('سپاسگزاری', style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 15,
+              bold: true,
+            }),
+          ],
+        }),
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.BOTH,
+          spacing: { after: ptToTwips(16), line: Math.round(style.body.lineSpacing * 240) },
+          children: createBidiTextRuns(thesis.acknowledgements.trim(), style),
+        })
+      );
+    }
+
+    frontMatterChildren.push(new Paragraph({ children: [new PageBreak()] }));
   }
 
   if (frontMatter?.abstract?.trim()) {
@@ -1198,9 +1710,73 @@ export async function compileProjectToDocx(
       );
     }
 
-    if (options.includeToc) {
-      frontMatterChildren.push(new Paragraph({ children: [new PageBreak()] }));
-    }
+    frontMatterChildren.push(new Paragraph({ children: [new PageBreak()] }));
+  }
+
+  // Abbreviations table (Thesis)
+  const abbrRows = thesis?.enabled ? parseAbbreviations(thesis.abbreviations) : [];
+  if (abbrRows.length > 0) {
+    frontMatterChildren.push(
+      new Paragraph({
+        bidirectional: isRtl,
+        alignment: AlignmentType.CENTER,
+        spacing: { before: ptToTwips(16), after: ptToTwips(14) },
+        children: [
+          createTextRun('فهرست علائم و اختصارات', style, {
+            fontFamily: style.fonts.heading,
+            sizePt: 14,
+            bold: true,
+          }),
+        ],
+      }),
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: abbrRows.map(
+          (row) =>
+            new TableRow({
+              cantSplit: true,
+              children: [
+                new TableCell({
+                  width: { size: 28, type: WidthType.PERCENTAGE },
+                  margins: { top: 60, bottom: 60, left: 100, right: 100 },
+                  children: [
+                    new Paragraph({
+                      bidirectional: false,
+                      alignment: AlignmentType.LEFT,
+                      children: [
+                        createTextRun(row.symbol, style, {
+                          fontFamily: style.fonts.latinFallback || 'Times New Roman',
+                          sizePt: 12,
+                          bold: true,
+                          forceLtr: true,
+                        }),
+                      ],
+                    }),
+                  ],
+                }),
+                new TableCell({
+                  width: { size: 72, type: WidthType.PERCENTAGE },
+                  margins: { top: 60, bottom: 60, left: 100, right: 100 },
+                  children: [
+                    new Paragraph({
+                      bidirectional: false,
+                      alignment: AlignmentType.LEFT,
+                      children: [
+                        createTextRun(row.meaning, style, {
+                          fontFamily: style.fonts.latinFallback || 'Times New Roman',
+                          sizePt: 12,
+                          forceLtr: true,
+                        }),
+                      ],
+                    }),
+                  ],
+                }),
+              ],
+            })
+        ),
+      }),
+      new Paragraph({ children: [new PageBreak()] })
+    );
   }
 
   if (options.includeToc) {
@@ -1223,6 +1799,78 @@ export async function compileProjectToDocx(
         headingStyleRange: '1-3',
       })
     );
+
+    // Optional StartupLab translation/editorial colophon at bottom of TOC
+    if (frontMatter?.tocColophon?.trim()) {
+      frontMatterChildren.push(
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(32), after: ptToTwips(8), line: 260 },
+          border: {
+            top: { color: 'CBD5E1', space: 8, style: BorderStyle.SINGLE, size: 6 },
+          },
+          children: frontMatter.tocColophon
+            .trim()
+            .split(/\r?\n/)
+            .flatMap((line, idx) => [
+              ...(idx > 0 ? [new TextRun({ break: 1 })] : []),
+              ...createBidiTextRuns(line.trim(), style, {
+                sizePt: Math.max(8.5, style.body.fontSizePt - 1.5),
+                color: '475569',
+              }),
+            ]),
+        })
+      );
+    }
+
+    // Auto List of Tables (Thesis)
+    if (thesis?.enabled && thesis.includeListOfTables) {
+      frontMatterChildren.push(
+        new Paragraph({ children: [new PageBreak()] }),
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          keepNext: true,
+          spacing: { before: ptToTwips(16), after: ptToTwips(14) },
+          children: [
+            createTextRun('فهرست جداول', style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 14,
+              bold: true,
+            }),
+          ],
+        }),
+        new Paragraph({
+          bidirectional: isRtl,
+          children: [new SimpleField('TOC \\h \\z \\c "جدول"')],
+        })
+      );
+    }
+
+    // Auto List of Figures (Thesis)
+    if (thesis?.enabled && thesis.includeListOfFigures) {
+      frontMatterChildren.push(
+        new Paragraph({ children: [new PageBreak()] }),
+        new Paragraph({
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          keepNext: true,
+          spacing: { before: ptToTwips(16), after: ptToTwips(14) },
+          children: [
+            createTextRun('فهرست شکل‌ها', style, {
+              fontFamily: style.fonts.heading,
+              sizePt: 14,
+              bold: true,
+            }),
+          ],
+        }),
+        new Paragraph({
+          bidirectional: isRtl,
+          children: [new SimpleField('TOC \\h \\z \\c "شکل"')],
+        })
+      );
+    }
   }
 
   if (frontMatterChildren.length > 0) {
@@ -1265,6 +1913,7 @@ export async function compileProjectToDocx(
     });
   }
 
+  // 6d. Main Body Sections
   const oddHF = buildHeaderFooter(project, 'odd');
   const evenHF = buildHeaderFooter(project, 'even');
 
@@ -1301,6 +1950,170 @@ export async function compileProjectToDocx(
       children: chunk,
     });
   });
+
+  // 6e. English Back-Matter Section (Thesis: Abstract, Declaration, English Title Page)
+  const hasEnglishBackMatter = Boolean(
+    thesis?.enabled &&
+      (thesis.englishAbstract?.trim() ||
+        thesis.englishDeclaration?.trim() ||
+        thesis.englishTitle?.trim())
+  );
+
+  if (hasEnglishBackMatter && thesis) {
+    const enChildren: Paragraph[] = [];
+    const enFont = style.fonts.latinFallback || 'Times New Roman';
+
+    if (thesis.englishAbstract?.trim()) {
+      enChildren.push(
+        new Paragraph({
+          bidirectional: false,
+          alignment: AlignmentType.LEFT,
+          spacing: { before: ptToTwips(16), after: ptToTwips(12) },
+          children: [
+            createTextRun('Abstract', style, {
+              fontFamily: enFont,
+              sizePt: 14,
+              bold: true,
+              forceLtr: true,
+            }),
+          ],
+        }),
+        new Paragraph({
+          bidirectional: false,
+          alignment: AlignmentType.BOTH,
+          spacing: { after: ptToTwips(12), line: 340 },
+          children: [
+            createTextRun(thesis.englishAbstract.trim(), style, {
+              fontFamily: enFont,
+              sizePt: 12,
+              forceLtr: true,
+            }),
+          ],
+        })
+      );
+      if (thesis.englishKeywords?.trim()) {
+        enChildren.push(
+          new Paragraph({
+            bidirectional: false,
+            alignment: AlignmentType.LEFT,
+            spacing: { after: ptToTwips(16) },
+            children: [
+              createTextRun('Keywords: ', style, {
+                fontFamily: enFont,
+                sizePt: 12,
+                bold: true,
+                forceLtr: true,
+              }),
+              createTextRun(thesis.englishKeywords.trim(), style, {
+                fontFamily: enFont,
+                sizePt: 12,
+                forceLtr: true,
+              }),
+            ],
+          })
+        );
+      }
+      if (thesis.englishDeclaration?.trim() || thesis.englishTitle?.trim()) {
+        enChildren.push(new Paragraph({ children: [new PageBreak()] }));
+      }
+    }
+
+    if (thesis.englishDeclaration?.trim()) {
+      enChildren.push(
+        new Paragraph({
+          bidirectional: false,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: ptToTwips(16), after: ptToTwips(16) },
+          children: [
+            createTextRun('Declaration', style, {
+              fontFamily: enFont,
+              sizePt: 14,
+              bold: true,
+              forceLtr: true,
+            }),
+          ],
+        }),
+        new Paragraph({
+          bidirectional: false,
+          alignment: AlignmentType.BOTH,
+          spacing: { after: ptToTwips(24), line: 340 },
+          children: [
+            createTextRun(thesis.englishDeclaration.trim(), style, {
+              fontFamily: enFont,
+              sizePt: 12,
+              forceLtr: true,
+            }),
+          ],
+        })
+      );
+      if (thesis.englishTitle?.trim()) {
+        enChildren.push(new Paragraph({ children: [new PageBreak()] }));
+      }
+    }
+
+    if (thesis.englishTitle?.trim()) {
+      const enTitleLines: Array<{ text: string; sizePt: number; afterPt: number }> = [
+        ...(thesis.englishUniversity
+          ? [{ text: thesis.englishUniversity, sizePt: 13, afterPt: 6 }]
+          : []),
+        ...(thesis.englishFaculty ? [{ text: thesis.englishFaculty, sizePt: 13, afterPt: 10 }] : []),
+        ...(thesis.englishDegree ? [{ text: thesis.englishDegree, sizePt: 12, afterPt: 28 }] : []),
+        { text: 'Title:', sizePt: 12, afterPt: 6 },
+        { text: thesis.englishTitle, sizePt: 16, afterPt: 32 },
+        ...(thesis.englishSupervisor
+          ? [
+              { text: 'Supervisor:', sizePt: 12, afterPt: 4 },
+              { text: thesis.englishSupervisor, sizePt: 12, afterPt: 16 },
+            ]
+          : []),
+        ...(thesis.englishAdvisor
+          ? [
+              { text: 'Advisor:', sizePt: 12, afterPt: 4 },
+              { text: thesis.englishAdvisor, sizePt: 12, afterPt: 24 },
+            ]
+          : []),
+        ...(thesis.englishAuthor
+          ? [
+              { text: 'By:', sizePt: 12, afterPt: 4 },
+              { text: thesis.englishAuthor, sizePt: 12, afterPt: 24 },
+            ]
+          : []),
+        ...(thesis.englishYear ? [{ text: `Year: ${thesis.englishYear}`, sizePt: 12, afterPt: 6 }] : []),
+        ...(thesis.registerNumber
+          ? [{ text: `Register number: ${thesis.registerNumber}`, sizePt: 12, afterPt: 0 }]
+          : []),
+      ];
+
+      enTitleLines.forEach((item, idx) => {
+        enChildren.push(
+          new Paragraph({
+            bidirectional: false,
+            alignment: AlignmentType.CENTER,
+            spacing: {
+              before: idx === 0 ? ptToTwips(36) : 0,
+              after: ptToTwips(item.afterPt),
+            },
+            children: [
+              createTextRun(item.text, style, {
+                fontFamily: enFont,
+                sizePt: item.sizePt,
+                bold: true,
+                forceLtr: true,
+              }),
+            ],
+          })
+        );
+      });
+    }
+
+    sections.push({
+      properties: {
+        type: SectionType.NEXT_PAGE,
+        page: { size: pageSize, margin: pageMargins },
+      },
+      children: enChildren,
+    });
+  }
 
   const doc = new Document({
     title: cover.title || project.name,
