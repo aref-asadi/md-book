@@ -4,6 +4,7 @@ import {
   BookOpen,
   BookText,
   CheckCircle2,
+  Download,
   FileCode2,
   Image as ImageIcon,
   Layers,
@@ -22,11 +23,13 @@ import type {
   CitationStyle,
   FontAsset,
   FrontMatterConfig,
+  TableStyleVariant,
   ThesisConfig,
   TypographyPreset,
 } from '../types/book';
 import type { MediaAsset, ReferenceTemplateAsset } from '../storage/db';
 import type { PreflightIssue } from '../engine/preflight';
+import type { DocxStyleInspectionReport } from '../engine/referenceDocxParser';
 import { BUILTIN_PRESETS } from '../presets';
 import { cslJsonToBibTeX, parseBibTeX } from '../engine/citations';
 import { getRequiredPresetFonts } from '../services/fontVault';
@@ -41,13 +44,15 @@ interface InspectorSidebarProps {
   uploadedFonts: FontAsset[];
   mediaAssets: MediaAsset[];
   referenceTemplate: ReferenceTemplateAsset | null;
-  referenceExtractSummary: string[];
+  referenceInspectionReport: DocxStyleInspectionReport | null;
   preflightIssues: PreflightIssue[];
   onApplyPreset: (preset: TypographyPreset) => void;
   onUpdateActivePreset: (preset: TypographyPreset) => Promise<void>;
   onResetBuiltinPreset: (id: string) => Promise<void>;
   onSaveCustomPreset: (name: string) => void;
   onDeleteCustomPreset: (id: string) => Promise<void>;
+  onExportActivePresetJson: (preset: TypographyPreset) => void;
+  onImportPresetJson: (file: File) => Promise<void>;
   onUpdateStyle: (updater: (prev: BookStyleConfig) => BookStyleConfig) => void;
   onUpdateCover: (patch: Partial<BookProject['cover']>) => void;
   onUpdateFrontMatter: (patch: Partial<FrontMatterConfig>) => void;
@@ -56,10 +61,12 @@ interface InspectorSidebarProps {
   onUploadFont: (file: File, familyOverride?: string) => Promise<void>;
   onDeleteFont: (id: string) => Promise<void>;
   onUploadMedia: (file: File, asCover?: boolean) => Promise<void>;
+  onUploadThesisAsset: (file: File, target: 'bismillah' | 'signature') => Promise<void>;
   onDeleteMedia: (path: string) => Promise<void>;
   onUploadReferenceTemplate: (file: File) => Promise<void>;
   onReapplyReferenceTemplate: () => Promise<void>;
   onCreatePresetFromReference: () => Promise<void>;
+  onExportReferenceStyleJson: () => Promise<void>;
   onDeleteReferenceTemplate: () => Promise<void>;
   onInsertIntoEditor: (snippet: string) => void;
 }
@@ -72,13 +79,15 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   uploadedFonts,
   mediaAssets,
   referenceTemplate,
-  referenceExtractSummary,
+  referenceInspectionReport,
   preflightIssues,
   onApplyPreset,
   onUpdateActivePreset,
   onResetBuiltinPreset,
   onSaveCustomPreset,
   onDeleteCustomPreset,
+  onExportActivePresetJson,
+  onImportPresetJson,
   onUpdateStyle,
   onUpdateCover,
   onUpdateFrontMatter,
@@ -87,10 +96,12 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   onUploadFont,
   onDeleteFont,
   onUploadMedia,
+  onUploadThesisAsset,
   onDeleteMedia,
   onUploadReferenceTemplate,
   onReapplyReferenceTemplate,
   onCreatePresetFromReference,
+  onExportReferenceStyleJson,
   onDeleteReferenceTemplate,
   onInsertIntoEditor,
 }) => {
@@ -111,7 +122,10 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const quickFontInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const coverImgInputRef = useRef<HTMLInputElement>(null);
+  const bismillahImgInputRef = useRef<HTMLInputElement>(null);
+  const signatureImgInputRef = useRef<HTMLInputElement>(null);
   const refDocxInputRef = useRef<HTMLInputElement>(null);
+  const presetJsonInputRef = useRef<HTMLInputElement>(null);
   const bibFileInputRef = useRef<HTMLInputElement>(null);
 
   const builtinIds = useMemo(() => new Set(BUILTIN_PRESETS.map((p) => p.id)), []);
@@ -306,12 +320,49 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 <Save size={14} />
                 <span>ذخیره تغییرات روی پریست فعلی ({activePresetObj.localizedName})</span>
               </button>
+
+              <div className="field-row">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="دانلود تنظیمات پریست فعلی به صورت فایل JSON قابل انتقال"
+                  onClick={() =>
+                    onExportActivePresetJson({
+                      ...activePresetObj,
+                      config: structuredClone(style),
+                    })
+                  }
+                >
+                  <Download size={12} />
+                  <span>خروجی پریست (.json)</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="وارد کردن فایل پریست .mdbook-preset.json"
+                  onClick={() => presetJsonInputRef.current?.click()}
+                >
+                  <Upload size={12} />
+                  <span>ورود پریست (.json)</span>
+                </button>
+              </div>
+              <input
+                ref={presetJsonInputRef}
+                type="file"
+                accept=".json"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) await onImportPresetJson(file);
+                  e.target.value = '';
+                }}
+              />
             </div>
 
             <div className="panel-section">
-              <h4>قالب مرجع Word (استخراج عمیق استایل از .docx)</h4>
+              <h4>استخراج‌گر استایل از فایل Word (.docx)</h4>
               <p className="preset-card-desc">
-                فایل Word الگوی خود را آپلود کنید تا ابعاد صفحه، حاشیه‌ها، فونت‌های واقعی متن و تیتر، فاصله خطوط و تورفتگی آن استخراج و اعمال شود.
+                هر فایل Word (پایان‌نامه، کتاب یا قالب ناشر) را آپلود کنید تا تمام ابعاد، حاشیه‌ها، فونت‌ها، رنگ‌ها و فاصله‌های آن استخراج، گزارش و به صورت JSON یا پریست ذخیره شود.
               </p>
               {referenceTemplate ? (
                 <>
@@ -329,6 +380,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       <Trash2 size={13} />
                     </button>
                   </div>
+
                   <div className="field-row">
                     <button
                       type="button"
@@ -336,7 +388,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       onClick={onReapplyReferenceTemplate}
                     >
                       <RefreshCw size={12} />
-                      <span>استخراج و اعمال</span>
+                      <span>اعمال روی پروژه</span>
                     </button>
                     <button
                       type="button"
@@ -344,23 +396,99 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                       onClick={onCreatePresetFromReference}
                     >
                       <Sparkles size={12} />
-                      <span>ساخت پریست جدید</span>
+                      <span>ذخیره به پریست</span>
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => refDocxInputRef.current?.click()}
-                  >
-                    <Upload size={12} />
-                    <span>تعویض فایل Word مرجع</span>
-                  </button>
-                  {referenceExtractSummary.length > 0 && (
-                    <div
-                      className="issue-card"
-                      style={{ background: '#f0fdf4', borderColor: '#bbf7d0', color: '#166534' }}
+
+                  <div className="field-row">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={onExportReferenceStyleJson}
                     >
-                      <strong>استخراج‌شده از Word:</strong> {referenceExtractSummary.join(' • ')}
+                      <Download size={12} />
+                      <span>خروجی JSON استایل</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => refDocxInputRef.current?.click()}
+                    >
+                      <Upload size={12} />
+                      <span>تعویض فایل Word</span>
+                    </button>
+                  </div>
+
+                  {referenceInspectionReport && (
+                    <div className="style-inspector-card">
+                      <div className="style-inspector-title">گزارش استایل‌های استخراج‌شده</div>
+                      <div className="style-inspector-grid">
+                        <span>قطع صفحه:</span>
+                        <strong>
+                          {referenceInspectionReport.widthMm} × {referenceInspectionReport.heightMm} mm
+                          {referenceInspectionReport.mirrorMargins ? ' (آینه‌ای)' : ''}
+                        </strong>
+
+                        <span>حاشیه‌ها:</span>
+                        <strong>
+                          بالا {referenceInspectionReport.margins.top} • پایین{' '}
+                          {referenceInspectionReport.margins.bottom} • داخلی{' '}
+                          {referenceInspectionReport.margins.inner} • خارجی{' '}
+                          {referenceInspectionReport.margins.outer} mm
+                        </strong>
+
+                        <span>متن اصلی:</span>
+                        <strong>
+                          {referenceInspectionReport.bodyFont} ({referenceInspectionReport.bodySizePt}pt)
+                        </strong>
+
+                        {referenceInspectionReport.latinFallback && (
+                          <>
+                            <span>فونت لاتین:</span>
+                            <strong>{referenceInspectionReport.latinFallback}</strong>
+                          </>
+                        )}
+
+                        <span>تیترها (H1–H4):</span>
+                        <strong>
+                          {referenceInspectionReport.headingFont} (
+                          {referenceInspectionReport.headingSizesPt.h1}/
+                          {referenceInspectionReport.headingSizesPt.h2}/
+                          {referenceInspectionReport.headingSizesPt.h3}/
+                          {referenceInspectionReport.headingSizesPt.h4} pt)
+                          {referenceInspectionReport.headingColorHex && (
+                            <span
+                              className="color-swatch"
+                              style={{
+                                background: `#${referenceInspectionReport.headingColorHex}`,
+                              }}
+                              title={`#${referenceInspectionReport.headingColorHex}`}
+                            />
+                          )}
+                        </strong>
+
+                        <span>پاراگراف:</span>
+                        <strong>
+                          فاصله خط {referenceInspectionReport.lineSpacing} • تورفتگی{' '}
+                          {referenceInspectionReport.firstLineIndentMm}mm • فاصله بعد{' '}
+                          {referenceInspectionReport.spaceAfterPt}pt
+                        </strong>
+
+                        <span>پانوشت:</span>
+                        <strong>
+                          {referenceInspectionReport.footnoteFont} (
+                          {referenceInspectionReport.footnoteSizePt}pt)
+                        </strong>
+                      </div>
+                      {referenceInspectionReport.declaredFonts.length > 0 && (
+                        <div className="style-inspector-fonts">
+                          فونت‌های شناسایی‌شده در فایل:{' '}
+                          {referenceInspectionReport.declaredFonts.slice(0, 8).join('، ')}
+                          {referenceInspectionReport.declaredFonts.length > 8
+                            ? ` و ${referenceInspectionReport.declaredFonts.length - 8} مورد دیگر`
+                            : ''}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -654,6 +782,23 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                 </div>
               </div>
 
+              <div className="field">
+                <label>سبک ظاهری جدول‌ها (Word و پیش‌نمایش)</label>
+                <select
+                  value={style.tableStyle ?? 'grid'}
+                  onChange={(e) =>
+                    onUpdateStyle((s) => ({
+                      ...s,
+                      tableStyle: e.target.value as TableStyleVariant,
+                    }))
+                  }
+                >
+                  <option value="grid">شبکه‌ای کامل (خطوط افقی و عمودی)</option>
+                  <option value="academic">علمی سه‌خطی (بدون خط عمودی — استاندارد دانشگاهی)</option>
+                  <option value="darkHeader">مدرن با سرستون تیره (الگوی استارتاپ‌لب)</option>
+                </select>
+              </div>
+
               <div className="field-row">
                 <div className="field">
                   <label>تورفتگی سرخط (mm)</label>
@@ -867,7 +1012,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                                 size={12}
                                 style={{ verticalAlign: 'middle', marginInlineEnd: 4 }}
                               />
-                              بارگذاری شده و آماده جاسازی در Word و PDF
+                              بارگذاری شده و آماده جاسازی در فایل Word
                             </>
                           ) : (
                             <>فونت استاندارد سیستم (در صورت نیاز می‌توانید نسخه TTF آن را هم آپلود کنید)</>
@@ -1220,6 +1365,79 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                     />
                     <span>درج صفحه «بسم الله الرحمن الرحیم»</span>
                   </label>
+
+                  <div className="field-row">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => bismillahImgInputRef.current?.click()}
+                    >
+                      <Upload size={12} />
+                      <span>
+                        {thesis.bismillahImagePath ? 'تغییر خطاطی بسم‌الله' : 'آپلود خطاطی بسم‌الله'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => signatureImgInputRef.current?.click()}
+                    >
+                      <Upload size={12} />
+                      <span>
+                        {thesis.signatureImagePath ? 'تغییر تصویر امضا' : 'آپلود امضای دانشجو'}
+                      </span>
+                    </button>
+                  </div>
+                  {(thesis.bismillahImagePath || thesis.signatureImagePath) && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                      {thesis.bismillahImagePath && (
+                        <span className="preset-badge" style={{ background: '#f0fdf4', color: '#166534' }}>
+                          ✓ بسم‌الله آپلود شد
+                          <button
+                            type="button"
+                            style={{ marginInlineStart: 4, border: 'none', background: 'none', cursor: 'pointer', color: '#dc2626' }}
+                            onClick={() => onUpdateThesis({ bismillahImagePath: undefined })}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                      {thesis.signatureImagePath && (
+                        <span className="preset-badge" style={{ background: '#f0fdf4', color: '#166534' }}>
+                          ✓ امضا آپلود شد
+                          <button
+                            type="button"
+                            style={{ marginInlineStart: 4, border: 'none', background: 'none', cursor: 'pointer', color: '#dc2626' }}
+                            onClick={() => onUpdateThesis({ signatureImagePath: undefined })}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <input
+                    ref={bismillahImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (file) await onUploadThesisAsset(file, 'bismillah');
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={signatureImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (file) await onUploadThesisAsset(file, 'signature');
+                      e.target.value = '';
+                    }}
+                  />
 
                   <div className="field-row">
                     <div className="field">

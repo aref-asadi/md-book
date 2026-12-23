@@ -3,7 +3,6 @@ import {
   Archive,
   BookOpen,
   Download,
-  FileText,
   FolderInput,
   PanelRightClose,
   PanelRightOpen,
@@ -42,13 +41,18 @@ import { deleteMediaAsset, listMediaAssets, uploadMediaFile } from './services/m
 import { createDefaultProject } from './data/defaultProject';
 import { runPreflightChecks } from './engine/preflight';
 import { compileProjectToDocx } from './engine/docxCompiler';
-import { exportProjectToPdf } from './engine/pdfExporter';
-import { applyReferenceDocxToStyle } from './engine/referenceDocxParser';
+import { importDocxToMarkdown } from './engine/docxImporter';
+import {
+  applyReferenceDocxToStyle,
+  type DocxStyleInspectionReport,
+} from './engine/referenceDocxParser';
+import { buildPresetJsonBlob, parsePresetJson } from './services/presetTransfer';
 import { exportProjectZip, importProjectZip } from './services/projectArchive';
 import { parseFrontmatter } from './engine/mathAndFrontmatter';
 import { BUILTIN_PRESETS } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
+import { DocumentOutline, type OutlineItem } from './components/DocumentOutline';
 import { BookPreview } from './components/BookPreview';
 import { InspectorSidebar } from './components/InspectorSidebar';
 
@@ -68,13 +72,14 @@ export const App: React.FC = () => {
   const [project, setProject] = useState<BookProject>(() => createDefaultProject());
   const [includeToc, setIncludeToc] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showOutline, setShowOutline] = useState(false);
   const [uploadedFonts, setUploadedFonts] = useState<FontAsset[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
   const [referenceTemplate, setReferenceTemplate] = useState<ReferenceTemplateAsset | null>(null);
-  const [referenceExtractSummary, setReferenceExtractSummary] = useState<string[]>([]);
+  const [referenceInspectionReport, setReferenceInspectionReport] =
+    useState<DocxStyleInspectionReport | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
   const editorRef = useRef<MarkdownEditorHandle>(null);
@@ -93,14 +98,26 @@ export const App: React.FC = () => {
       setMediaAssets(media);
       setCustomPresets(presets);
       setReferenceTemplate(refTpl ?? null);
+
+      let activeProj: BookProject;
       if (savedProjects.length > 0) {
         setProjects(savedProjects);
-        setProject(savedProjects[0]);
+        activeProj = savedProjects[0];
+        setProject(activeProj);
       } else {
-        const initial = createDefaultProject();
-        await saveProject(initial);
-        setProjects([initial]);
-        setProject(initial);
+        activeProj = createDefaultProject();
+        await saveProject(activeProj);
+        setProjects([activeProj]);
+        setProject(activeProj);
+      }
+
+      if (refTpl) {
+        try {
+          const { report } = await applyReferenceDocxToStyle(refTpl.buffer, activeProj.style);
+          setReferenceInspectionReport(report);
+        } catch {
+          // ignore corrupted stored template
+        }
       }
     })();
   }, []);
@@ -126,7 +143,6 @@ export const App: React.FC = () => {
     [project, mediaAssets, uploadedFonts]
   );
 
-  // Live manuscript statistics for bottom status bar
   const docStats = useMemo(() => {
     const clean = project.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
     const words = clean ? clean.split(/\s+/).length : 0;
@@ -159,6 +175,17 @@ export const App: React.FC = () => {
       editorRef.current.insertSnippet(before, after, placeholder);
     } else {
       setProject((p) => ({ ...p, markdown: p.markdown + before + placeholder + after }));
+    }
+  };
+
+  const handleJumpToOutlineItem = (item: OutlineItem) => {
+    editorRef.current?.scrollToLine(item.lineNumber);
+    if (item.previewHeadingIndex >= 0) {
+      const headings = document.querySelectorAll('.preview-content h1, .preview-content h2, .preview-content h3, .preview-content h4');
+      const target = headings[item.previewHeadingIndex];
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
   };
 
@@ -213,6 +240,27 @@ export const App: React.FC = () => {
     setStatusMsg(`فایل «${fileName}» با موفقیت وارد شد.`);
   };
 
+  const handleImportDocx = async (file: File) => {
+    try {
+      setStatusMsg('در حال تبدیل متن فایل Word به Markdown...');
+      const { markdown, stats } = await importDocxToMarkdown(file);
+      const cleanName = file.name.replace(/\.docx$/i, '');
+      setProject((p) => ({
+        ...p,
+        name: cleanName,
+        markdown,
+        cover: { ...p.cover, title: cleanName },
+      }));
+      setStatusMsg(
+        `فایل «${file.name}» وارد شد (${stats.headings} تیتر، ${stats.paragraphs} پاراگراف، ${stats.tables} جدول، ${stats.footnotes} پانوشت).`
+      );
+    } catch (err) {
+      console.error(err);
+      alert(err instanceof Error ? err.message : 'خطا در تبدیل فایل Word به Markdown.');
+      setStatusMsg('خطا در خواندن فایل Word (.docx).');
+    }
+  };
+
   const handleExportDocx = async () => {
     try {
       setExporting(true);
@@ -230,20 +278,6 @@ export const App: React.FC = () => {
       setStatusMsg('خطا در ساخت فایل Word. جزئیات در کنسول ثبت شد.');
     } finally {
       setExporting(false);
-    }
-  };
-
-  const handleExportPdf = async () => {
-    try {
-      setExportingPdf(true);
-      setStatusMsg('در حال آماده‌سازی خروجی PDF برداری...');
-      await exportProjectToPdf(project, mediaAssets, uploadedFonts);
-      setStatusMsg('پنجره ذخیره PDF باز شد (گزینه Save as PDF را انتخاب کنید).');
-    } catch (err) {
-      console.error(err);
-      setStatusMsg('خطا در ساخت خروجی PDF.');
-    } finally {
-      setExportingPdf(false);
     }
   };
 
@@ -272,18 +306,45 @@ export const App: React.FC = () => {
   };
 
   const extractAndApplyReference = async (tpl: ReferenceTemplateAsset) => {
-    const { mergedStyle, extractedSummary } = await applyReferenceDocxToStyle(
+    const { mergedStyle, extractedSummary, report } = await applyReferenceDocxToStyle(
       tpl.buffer,
       project.style
     );
     setProject((p) => ({ ...p, style: mergedStyle }));
-    setReferenceExtractSummary(extractedSummary);
+    setReferenceInspectionReport(report);
     setStatusMsg(
       extractedSummary.length > 0
         ? `استایل «${tpl.fileName}» استخراج و اعمال شد (${extractedSummary.slice(0, 3).join('، ')}).`
         : `قالب مرجع «${tpl.fileName}» فعال شد.`
     );
     return mergedStyle;
+  };
+
+  const handleExportPresetJson = (preset: TypographyPreset) => {
+    const blob = buildPresetJsonBlob(preset);
+    const safeName = (preset.localizedName || preset.name || 'preset').replace(
+      /[/\\?%*:|"<>]/g,
+      '-'
+    );
+    downloadBlob(blob, `${safeName}.mdbook-preset.json`);
+    setStatusMsg(`پریست «${preset.localizedName}» به فرمت JSON دانلود شد.`);
+  };
+
+  const handleImportPresetJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const importedPreset = parsePresetJson(text, file.name);
+      await saveCustomPreset(importedPreset);
+      setCustomPresets(await listCustomPresets());
+      setProject((p) => ({
+        ...p,
+        activePresetId: importedPreset.id,
+        style: structuredClone(importedPreset.config),
+      }));
+      setStatusMsg(`پریست «${importedPreset.localizedName}» وارد و فعال شد.`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'خطا در خواندن فایل JSON پریست');
+    }
   };
 
   return (
@@ -377,17 +438,6 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            className="btn"
-            disabled={exportingPdf}
-            onClick={handleExportPdf}
-            title="خروجی PDF برداری با فونت‌های آپلودشده و ابعاد دقیق صفحه"
-          >
-            <FileText size={15} />
-            <span>{exportingPdf ? 'در حال آماده‌سازی...' : 'خروجی PDF'}</span>
-          </button>
-
-          <button
-            type="button"
             className="btn btn-primary"
             disabled={exporting}
             onClick={handleExportDocx}
@@ -408,7 +458,7 @@ export const App: React.FC = () => {
             uploadedFonts={uploadedFonts}
             mediaAssets={mediaAssets}
             referenceTemplate={referenceTemplate}
-            referenceExtractSummary={referenceExtractSummary}
+            referenceInspectionReport={referenceInspectionReport}
             preflightIssues={preflightIssues}
             onApplyPreset={(preset) =>
               setProject((p) => ({
@@ -460,6 +510,8 @@ export const App: React.FC = () => {
               setCustomPresets(await listCustomPresets());
               setStatusMsg('پریست شخصی حذف شد.');
             }}
+            onExportActivePresetJson={handleExportPresetJson}
+            onImportPresetJson={handleImportPresetJson}
             onUpdateStyle={(updater: (prev: BookStyleConfig) => BookStyleConfig) =>
               setProject((p) => ({ ...p, style: updater(p.style) }))
             }
@@ -493,6 +545,25 @@ export const App: React.FC = () => {
               } else {
                 insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
               }
+            }}
+            onUploadThesisAsset={async (file, target) => {
+              const asset = await uploadMediaFile(file);
+              setMediaAssets(await listMediaAssets());
+              setProject((p) => ({
+                ...p,
+                thesis: {
+                  enabled: true,
+                  ...(p.thesis ?? {}),
+                  ...(target === 'bismillah'
+                    ? { bismillahImagePath: asset.path }
+                    : { signatureImagePath: asset.path }),
+                },
+              }));
+              setStatusMsg(
+                target === 'bismillah'
+                  ? 'تصویر خطاطی «بسم‌الله» ذخیره و فعال شد.'
+                  : 'تصویر «امضای دانشجو» ذخیره و فعال شد.'
+              );
             }}
             onDeleteMedia={async (path) => {
               await deleteMediaAsset(path);
@@ -539,10 +610,33 @@ export const App: React.FC = () => {
                 setStatusMsg('خطا در ساخت پریست از فایل Word.');
               }
             }}
+            onExportReferenceStyleJson={async () => {
+              if (!referenceTemplate) return;
+              try {
+                const { mergedStyle, report } = await applyReferenceDocxToStyle(
+                  referenceTemplate.buffer,
+                  project.style
+                );
+                setReferenceInspectionReport(report);
+                const cleanName = referenceTemplate.fileName.replace(/\.docx$/i, '');
+                const preset: TypographyPreset = {
+                  id: `docx-export-${Date.now()}`,
+                  name: cleanName,
+                  localizedName: cleanName,
+                  category: mergedStyle.editorial.autoNumberHeadings ? 'academic' : 'book',
+                  description: `استخراج‌شده از ${referenceTemplate.fileName} (${report.widthMm}×${report.heightMm}mm، ${report.bodyFont} ${report.bodySizePt}pt)`,
+                  config: structuredClone(mergedStyle),
+                };
+                handleExportPresetJson(preset);
+              } catch (err) {
+                console.error(err);
+                setStatusMsg('خطا در خروجی گرفتن JSON از فایل Word.');
+              }
+            }}
             onDeleteReferenceTemplate={async () => {
               await deleteReferenceTemplate();
               setReferenceTemplate(null);
-              setReferenceExtractSummary([]);
+              setReferenceInspectionReport(null);
               setStatusMsg('قالب مرجع حذف شد.');
             }}
             onInsertIntoEditor={(snippet) => insertSnippetAtCursor(snippet)}
@@ -551,27 +645,39 @@ export const App: React.FC = () => {
 
         <section className="editor-pane">
           <EditorToolbar
+            showOutline={showOutline}
+            onToggleOutline={() => setShowOutline((v) => !v)}
             onInsertSnippet={insertSnippetAtCursor}
             onImportMarkdown={handleImportMarkdown}
+            onImportDocx={handleImportDocx}
             onQuickUploadImage={async (file) => {
               const asset = await uploadMediaFile(file);
               setMediaAssets(await listMediaAssets());
               insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
             }}
           />
-          <MarkdownEditor
-            ref={editorRef}
-            value={project.markdown}
-            direction={project.style.direction}
-            fontFamily={project.style.fonts.body}
-            onChange={(next) => setProject((p) => ({ ...p, markdown: next }))}
-            onDropImage={async (file) => {
-              const asset = await uploadMediaFile(file);
-              setMediaAssets(await listMediaAssets());
-              insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
-              setStatusMsg(`تصویر «${asset.fileName}» ذخیره و درج شد.`);
-            }}
-          />
+          <div className="editor-body">
+            {showOutline && (
+              <DocumentOutline
+                markdown={project.markdown}
+                onJumpToItem={handleJumpToOutlineItem}
+                onClose={() => setShowOutline(false)}
+              />
+            )}
+            <MarkdownEditor
+              ref={editorRef}
+              value={project.markdown}
+              direction={project.style.direction}
+              fontFamily={project.style.fonts.body}
+              onChange={(next) => setProject((p) => ({ ...p, markdown: next }))}
+              onDropImage={async (file) => {
+                const asset = await uploadMediaFile(file);
+                setMediaAssets(await listMediaAssets());
+                insertSnippetAtCursor(`\n![${asset.fileName}](${asset.path})\n`);
+                setStatusMsg(`تصویر «${asset.fileName}» ذخیره و درج شد.`);
+              }}
+            />
+          </div>
         </section>
 
         <BookPreview project={project} mediaAssets={mediaAssets} />
