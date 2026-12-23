@@ -31,6 +31,7 @@ import { createDefaultProject } from './data/defaultProject';
 import { runPreflightChecks } from './engine/preflight';
 import { compileProjectToDocx } from './engine/docxCompiler';
 import { exportProjectToPdf } from './engine/pdfExporter';
+import { applyReferenceDocxToStyle } from './engine/referenceDocxParser';
 import { exportProjectZip, importProjectZip } from './services/projectArchive';
 import { parseFrontmatter } from './engine/mathAndFrontmatter';
 import { BUILTIN_PRESETS } from './presets';
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
   const [referenceTemplate, setReferenceTemplate] = useState<ReferenceTemplateAsset | null>(null);
+  const [referenceExtractSummary, setReferenceExtractSummary] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
@@ -341,6 +343,7 @@ export const App: React.FC = () => {
           uploadedFonts={uploadedFonts}
           mediaAssets={mediaAssets}
           referenceTemplate={referenceTemplate}
+          referenceExtractSummary={referenceExtractSummary}
           preflightIssues={preflightIssues}
           onApplyPreset={(preset) =>
             setProject((p) => ({
@@ -349,6 +352,20 @@ export const App: React.FC = () => {
               style: structuredClone(preset.config),
             }))
           }
+          onUpdateActivePreset={async (updatedPreset) => {
+            await saveCustomPreset(updatedPreset);
+            setCustomPresets(await listCustomPresets());
+            setStatusMsg(`تغییرات روی پریست «${updatedPreset.localizedName}» ذخیره شد.`);
+          }}
+          onResetBuiltinPreset={async (id) => {
+            await deleteCustomPreset(id);
+            setCustomPresets(await listCustomPresets());
+            const original = BUILTIN_PRESETS.find((b) => b.id === id);
+            if (original && project.activePresetId === id) {
+              setProject((p) => ({ ...p, style: structuredClone(original.config) }));
+            }
+            setStatusMsg('پریست به تنظیمات پیش‌فرض بازنشانی شد.');
+          }}
           onSaveCustomPreset={async (name) => {
             const preset: TypographyPreset = {
               id: `custom-${Date.now()}`,
@@ -360,7 +377,8 @@ export const App: React.FC = () => {
             };
             await saveCustomPreset(preset);
             setCustomPresets(await listCustomPresets());
-            setStatusMsg(`پریست «${name}» ذخیره شد.`);
+            setProject((p) => ({ ...p, activePresetId: preset.id }));
+            setStatusMsg(`پریست جدید «${name}» ذخیره و فعال شد.`);
           }}
           onDeleteCustomPreset={async (id) => {
             await deleteCustomPreset(id);
@@ -400,13 +418,29 @@ export const App: React.FC = () => {
             setMediaAssets(await listMediaAssets());
           }}
           onUploadReferenceTemplate={async (file) => {
-            const tpl = await saveReferenceTemplate(file);
-            setReferenceTemplate(tpl);
-            setStatusMsg(`قالب مرجع «${tpl.fileName}» فعال شد.`);
+            try {
+              const tpl = await saveReferenceTemplate(file);
+              setReferenceTemplate(tpl);
+              const { mergedStyle, extractedSummary } = await applyReferenceDocxToStyle(
+                tpl.buffer,
+                project.style
+              );
+              setProject((p) => ({ ...p, style: mergedStyle }));
+              setReferenceExtractSummary(extractedSummary);
+              setStatusMsg(
+                extractedSummary.length > 0
+                  ? `قالب «${tpl.fileName}» استخراج و اعمال شد (${extractedSummary.slice(0, 3).join('، ')}).`
+                  : `قالب مرجع «${tpl.fileName}» فعال شد.`
+              );
+            } catch (err) {
+              console.error(err);
+              setStatusMsg('خطا در خواندن ساختار فایل Word (.docx).');
+            }
           }}
           onDeleteReferenceTemplate={async () => {
             await deleteReferenceTemplate();
             setReferenceTemplate(null);
+            setReferenceExtractSummary([]);
             setStatusMsg('قالب مرجع حذف شد.');
           }}
           onInsertIntoEditor={(snippet) => insertSnippetAtCursor(snippet)}

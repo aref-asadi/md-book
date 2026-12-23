@@ -158,9 +158,9 @@ function createTextRun(
 
 /**
  * Splits RTL prose containing embedded Latin words/phrases into separate TextRuns
- * using `style.fonts.latinFallback` and isolates them with Unicode LRI/PDI + RLM
- * so surrounding Persian parentheses like `(A4 دانشگاهی)` or `(Smith و همکاران، ۲۰۲۴)`
- * never invert in Microsoft Word.
+ * using `style.fonts.latinFallback` and native Word `rightToLeft: false` (never emits
+ * U+2066/U+2069 LRI/PDI characters which Word renders as visible boxes in PDF).
+ * Uses invisible RLM (\u200F) only on RTL parentheses so `(A4 دانشگاهی)` stays oriented.
  */
 function createBidiTextRuns(
   text: string,
@@ -181,12 +181,11 @@ function createBidiTextRuns(
     return [createTextRun(text, style, opts)];
   }
 
-  // Match contiguous Latin words/identifiers without consuming surrounding parentheses
   const segments = text.split(/([A-Za-z][A-Za-z0-9._:/+-]*(?:\s+[A-Za-z0-9._:/+-]+)*)/g);
   const runs: TextRun[] = [];
   const latinSizePt =
     style.body.fontSizePt >= 13.5 && !opts?.sizePt
-      ? Math.max(11, style.body.fontSizePt - 2) // e.g. B Nazanin 14 -> Times New Roman 12
+      ? Math.max(11, style.body.fontSizePt - 2)
       : opts?.sizePt;
 
   for (const seg of segments) {
@@ -194,7 +193,7 @@ function createBidiTextRuns(
     const isLatinSegment = /^[A-Za-z]/.test(seg);
     if (isLatinSegment) {
       runs.push(
-        createTextRun(`\u2066${seg}\u2069`, style, {
+        createTextRun(seg, style, {
           ...opts,
           sizePt: latinSizePt,
           fontFamily: latinFont,
@@ -202,7 +201,6 @@ function createBidiTextRuns(
         })
       );
     } else {
-      // Anchor RTL parentheses with RLM so Word never flips them when adjacent to LTR runs
       const anchored = seg.replace(/\(/g, '\u200F(').replace(/\)/g, ')\u200F');
       runs.push(createTextRun(anchored, style, opts));
     }
@@ -267,7 +265,7 @@ function parseInlineRuns(
       italics = baseOpts?.italics ?? false;
     } else if (token.type === 'code_inline') {
       pushTextRuns([
-        createTextRun(`\u2066${token.content}\u2069`, style, {
+        createTextRun(token.content, style, {
           fontFamily: style.fonts.monospace,
           sizePt: style.codeFontSizePt,
           isCode: true,
@@ -344,7 +342,6 @@ function buildHeadingParagraphs(
       ? (spec.pageBreakBefore || style.editorial.chapterStartsOnNewPage) && !isFirstChapter
       : spec.pageBreakBefore);
 
-  // Dedicated Chapter Title Page (Alborz Thesis Appendix 19: "فصل اول" 18pt + "عنوان فصل" 22pt centered on its own page)
   if (level === 1 && style.editorial.chapterTitleOnSeparatePage) {
     const colonIdx = rawText.search(/[:：]/);
     const chapterNumStr = style.editorial.autoNumberHeadings
@@ -564,7 +561,6 @@ export async function compileProjectToDocx(
   const isRtl = style.direction === 'rtl';
   const mediaMap = new Map(mediaAssets.map((m) => [m.path, m]));
 
-  // 1. Strip frontmatter, process citations, extract footnotes
   const rawBody = stripFrontmatter(project.markdown);
   const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
     rawBody,
@@ -574,11 +570,9 @@ export async function compileProjectToDocx(
   );
   const { bodyMarkdown, footnotesByLabel } = extractFootnotes(processedMarkdown);
 
-  // 2. Parse Markdown to tokens
   const md = new MarkdownIt({ html: true, linkify: false, typographer: false }).use(footnotePlugin);
   const tokens = md.parse(bodyMarkdown, {});
 
-  // 3. Build body chunks
   const splitOnOddChapter = style.editorial.chapterStartsOnOddPage;
   const chapterChunks: Array<Array<Paragraph | Table>> = [[]];
   let currentChunk = chapterChunks[0];
@@ -601,7 +595,6 @@ export async function compileProjectToDocx(
   while (i < tokens.length) {
     const token = tokens[i];
 
-    // Manual page break
     if (
       (token.type === 'html_block' && /<!--\s*pagebreak\s*-->/i.test(token.content)) ||
       (token.type === 'paragraph_open' &&
@@ -613,7 +606,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Headings H1–H4
     if (token.type === 'heading_open') {
       const levelNum = Math.min(4, Math.max(1, Number(token.tag.replace('h', '')))) as 1 | 2 | 3 | 4;
       const inlineToken = tokens[i + 1];
@@ -643,7 +635,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Paragraph (display math $$...$$ or standalone figure image or prose)
     if (token.type === 'paragraph_open') {
       const inlineToken = tokens[i + 1];
       const inlineText = inlineToken?.content?.trim() ?? '';
@@ -746,7 +737,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Blockquote
     if (token.type === 'blockquote_open') {
       i += 1;
       while (i < tokens.length && tokens[i].type !== 'blockquote_close') {
@@ -781,7 +771,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Bullet / Ordered Lists
     if (token.type === 'bullet_list_open' || token.type === 'ordered_list_open') {
       const isOrdered = token.type === 'ordered_list_open';
       const closeType = isOrdered ? 'ordered_list_close' : 'bullet_list_close';
@@ -819,14 +808,14 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // Code block (one Paragraph per line inside shaded box so RTL comments don't merge lines)
+    // Code block (pure LTR, no U+2066/U+2069 control chars)
     if (token.type === 'fence' || token.type === 'code_block') {
       const lines = token.content.replace(/\n$/, '').split('\n');
       const codeRuns: TextRun[] = [];
       lines.forEach((line, idx) => {
         if (idx > 0) codeRuns.push(new TextRun({ break: 1 }));
         codeRuns.push(
-          createTextRun(`\u2066${line || ' '}\u2069`, style, {
+          createTextRun(line || ' ', style, {
             fontFamily: style.fonts.monospace,
             sizePt: style.codeFontSizePt,
             isCode: true,
@@ -856,7 +845,6 @@ export async function compileProjectToDocx(
       continue;
     }
 
-    // GFM Tables
     if (token.type === 'table_open') {
       tableCount += 1;
       chapterTableCount += 1;
@@ -957,7 +945,6 @@ export async function compileProjectToDocx(
     i += 1;
   }
 
-  // 4. Append Bibliography section (RTL for Persian entries, LTR for English entries!)
   if (citedEntries.length > 0) {
     currentChunk.push(
       new Paragraph({
@@ -1017,7 +1004,6 @@ export async function compileProjectToDocx(
     });
   }
 
-  // 5. Build native OpenXML Footnotes map
   const footnotes: Record<number, { children: Paragraph[] }> = {};
   footnotesByLabel.forEach((fn) => {
     footnotes[fn.id] = {
@@ -1035,7 +1021,6 @@ export async function compileProjectToDocx(
     };
   });
 
-  // 6. Assemble Document Sections (Cover -> Front Matter & TOC -> Main Body Sections)
   const sections: ISectionOptions[] = [];
   const pageSize = {
     width: mmToTwips(style.page.widthMm),
@@ -1139,7 +1124,6 @@ export async function compileProjectToDocx(
     });
   }
 
-  // Front Matter Section (Copyright, Dedication, Abstract, TOC)
   const frontMatterChildren: Array<Paragraph | TableOfContents> = [];
   if (frontMatter?.copyrightText?.trim()) {
     frontMatterChildren.push(
