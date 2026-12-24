@@ -127,11 +127,6 @@ function isPredominantlyLatin(text: string): boolean {
   return false;
 }
 
-/**
- * Protects LaTeX math expressions (`$$...$$` and `$...$`) with alphanumeric tokens
- * before `markdown-it` runs so underscores (`_`) and asterisks (`*`) inside equations
- * (like `FIC_A`, `OD_{Control}`) are never turned into `<em>` emphasis tags.
- */
 function protectMathExpressions(markdown: string): {
   protectedMarkdown: string;
   mathMap: Map<string, { expr: string; display: boolean }>;
@@ -139,19 +134,16 @@ function protectMathExpressions(markdown: string): {
   const mathMap = new Map<string, { expr: string; display: boolean }>();
   let idx = 0;
 
-  // Skip fenced code blocks
   const parts = markdown.split(/(^```[\s\S]*?^```)/gm);
   const processedParts = parts.map((part) => {
     if (part.startsWith('```')) return part;
 
-    // 1. Display math $$...$$ (single or multi-line)
     let out = part.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr: string) => {
       const token = `MDBOOKMATHDISPLAY${idx++}END`;
       mathMap.set(token, { expr: expr.trim(), display: true });
       return token;
     });
 
-    // 2. Inline math $...$
     out = out.replace(/(?<!\$)\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\$)/g, (_m, expr: string) => {
       const token = `MDBOOKMATHINLINE${idx++}END`;
       mathMap.set(token, { expr: expr.trim(), display: false });
@@ -317,8 +309,6 @@ function parseInlineRuns(
     }
   };
 
-  // Helper to peek whether adjacent text tokens are purely Latin so spaces between
-  // consecutive italic/bold Latin runs (e.g. `*Berberis* *vulgaris*`) stay LTR.
   const findPrevText = (idx: number): string => {
     for (let k = idx - 1; k >= 0; k--) {
       if (tokens[k].type === 'text' && tokens[k].content.trim()) return tokens[k].content;
@@ -379,14 +369,15 @@ function parseInlineRuns(
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
       pushTextRuns([new TextRun({ break: 1 })]);
     } else if (token.type === 'text') {
-      // Keep whitespace between two Latin tokens in LTR so Word never flips `Berberis vulgaris`
       if (/^\s+$/.test(token.content)) {
         const prev = findPrevText(tIdx);
         const next = findNextText(tIdx);
         const betweenLatin = /[A-Za-z0-9]$/.test(prev.trim()) && /^[A-Za-z0-9]/.test(next.trim());
         pushTextRuns([
           createTextRun(token.content, style, {
-            fontFamily: betweenLatin ? style.fonts.latinFallback || baseOpts?.fontFamily : baseOpts?.fontFamily,
+            fontFamily: betweenLatin
+              ? style.fonts.latinFallback || baseOpts?.fontFamily
+              : baseOpts?.fontFamily,
             sizePt: baseOpts?.sizePt,
             bold,
             italics,
@@ -449,6 +440,7 @@ function buildListTitleAndColumnHeader(
         fontFamily: style.fonts.heading,
         sizePt: isThesis ? 14 : Math.min(18, style.headings.h1.fontSizePt),
         bold: true,
+        color: '000000',
       }),
     ],
   });
@@ -472,12 +464,14 @@ function buildListTitleAndColumnHeader(
         fontFamily: style.fonts.heading,
         sizePt: 14,
         bold: true,
+        color: '000000',
       }),
       new TextRun({ text: '\t' }),
       createTextRun('صفحه', style, {
         fontFamily: style.fonts.heading,
         sizePt: 14,
         bold: true,
+        color: '000000',
       }),
     ],
   });
@@ -498,6 +492,7 @@ function buildHeadingParagraphs(
 ): Paragraph[] {
   const key = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4';
   const spec: HeadingLevelSpec = style.headings[key];
+  const headingColor = (spec.colorHex || '000000').replace(/^#/, '');
   const isRtl = style.direction === 'rtl';
 
   const headingEnum =
@@ -547,14 +542,14 @@ function buildHeadingParagraphs(
               fontFamily: style.fonts.heading,
               sizePt: 18,
               bold: true,
-              color: spec.colorHex,
+              color: headingColor,
             }),
             new TextRun({ break: 1 }),
             createTextRun(partTitle, style, {
               fontFamily: style.fonts.heading,
               sizePt: 22,
               bold: true,
-              color: spec.colorHex,
+              color: headingColor,
             }),
           ],
         }),
@@ -576,7 +571,7 @@ function buildHeadingParagraphs(
           fontFamily: style.fonts.heading,
           sizePt: 22,
           bold: true,
-          color: spec.colorHex,
+          color: headingColor,
         }),
       }),
       new Paragraph({ children: [new PageBreak()] }),
@@ -594,7 +589,7 @@ function buildHeadingParagraphs(
         sizePt: spec.fontSizePt,
         bold: spec.bold,
         italics: spec.italic,
-        color: spec.colorHex,
+        color: headingColor,
       })
     );
   }
@@ -604,7 +599,7 @@ function buildHeadingParagraphs(
     sizePt: spec.fontSizePt,
     bold: spec.bold,
     italics: spec.italic,
-    color: spec.colorHex,
+    color: headingColor,
   });
 
   return [
@@ -751,6 +746,7 @@ function buildSeqCaptionChildren(
       fontFamily: style.fonts.caption,
       sizePt: style.captionFontSizePt,
       bold: true,
+      color: '000000',
     }),
   ];
 
@@ -763,6 +759,7 @@ function buildSeqCaptionChildren(
           fontFamily: style.fonts.caption,
           sizePt: style.captionFontSizePt,
           bold: true,
+          color: '000000',
         }
       )
     );
@@ -777,6 +774,7 @@ function buildSeqCaptionChildren(
         sizePt: style.captionFontSizePt,
         bold: isFa,
         italics: !isFa && kind !== 'table',
+        color: '000000',
       })
     );
   }
@@ -845,7 +843,6 @@ export async function compileProjectToDocx(
   );
   const { bodyMarkdown, footnotesByLabel } = extractMultiParagraphFootnotes(processedMarkdown);
 
-  // Protect LaTeX math BEFORE markdown-it so underscores (`_`) inside equations never turn into `<em>`
   const { protectedMarkdown, mathMap } = protectMathExpressions(bodyMarkdown);
 
   const md = new MarkdownIt({ html: true, linkify: false, typographer: false }).use(footnotePlugin);
@@ -959,6 +956,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: style.headings.h1.fontSizePt + 4,
                 bold: true,
+                color: '000000',
               }),
             })
           );
@@ -1116,8 +1114,6 @@ export async function compileProjectToDocx(
           chapterChunks.push(currentChunk);
         }
 
-        // If H1 is bare `فصل اول` (no `:`) and immediately followed by a short subtitle paragraph,
-        // keep them together on the same dedicated chapter title page (Alborz Appendix 19).
         const h1Raw = inlineToken?.content?.trim() ?? '';
         if (
           style.editorial.chapterTitleOnSeparatePage &&
@@ -1158,9 +1154,10 @@ export async function compileProjectToDocx(
       const inlineText = inlineToken?.content?.trim() ?? '';
       const inlineChildren = inlineToken?.children ?? [];
 
-      // Standalone Display Math placeholder
+      // Any standalone equation paragraph (whether `$$...$$` or single-equation `$...$`)
+      // gets uniform LTR direction, zero indent, and consistent preset math alignment
       const mathEntry = mathMap.get(inlineText);
-      if (mathEntry && mathEntry.display) {
+      if (mathEntry) {
         currentChunk.push(
           new Paragraph({
             bidirectional: false,
@@ -1168,7 +1165,7 @@ export async function compileProjectToDocx(
               style.editorial.mathAlignment === 'left'
                 ? AlignmentType.LEFT
                 : AlignmentType.CENTER,
-            spacing: { before: ptToTwips(12), after: ptToTwips(12) },
+            spacing: { before: ptToTwips(10), after: ptToTwips(10) },
             children: [latexToDocxMath(mathEntry.expr)],
           })
         );
@@ -1267,8 +1264,9 @@ export async function compileProjectToDocx(
         }
       }
 
-      // Check Latin-ness on text with math placeholders stripped
-      const textWithoutMathTokens = inlineText.replace(/MDBOOKMATH(?:DISPLAY|INLINE)\d+END/g, '').trim();
+      const textWithoutMathTokens = inlineText
+        .replace(/MDBOOKMATH(?:DISPLAY|INLINE)\d+END/g, '')
+        .trim();
       const paraIsLatin = isRtl && isPredominantlyLatin(textWithoutMathTokens);
       const applyIndent =
         style.body.firstLineIndentMm > 0 && !(style.body.noIndentAfterHeading && justAfterHeading);
@@ -1652,6 +1650,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: Math.min(18, style.headings.h1.fontSizePt),
             bold: true,
+            color: '000000',
           }),
         ],
       })
@@ -1713,6 +1712,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: 16,
             bold: true,
+            color: '000000',
           }),
         ],
       }),
@@ -1822,6 +1822,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 22,
               bold: true,
+              color: '000000',
             }),
           ],
         })
@@ -1896,6 +1897,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 14,
                 bold: true,
+                color: '000000',
               }),
             ],
           })
@@ -1912,6 +1914,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 14,
                 bold: true,
+                color: '000000',
               }),
             ],
           })
@@ -1928,6 +1931,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 14,
                 bold: true,
+                color: '000000',
               }),
             ],
           })
@@ -1944,6 +1948,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 14,
               bold: true,
+              color: '000000',
             }),
           ],
         }),
@@ -1955,6 +1960,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: 16,
             bold: true,
+            color: '000000',
           }),
         })
       );
@@ -1970,6 +1976,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 14,
                 bold: true,
+                color: '000000',
               }),
             ],
           }),
@@ -1981,6 +1988,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 14,
               bold: true,
+              color: '000000',
             }),
           })
         );
@@ -1997,6 +2005,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 12,
                 bold: true,
+                color: '000000',
               }),
             ],
           }),
@@ -2008,6 +2017,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 12,
               bold: true,
+              color: '000000',
             }),
           })
         );
@@ -2024,6 +2034,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 14,
                 bold: true,
+                color: '000000',
               }),
             ],
           }),
@@ -2035,6 +2046,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 14,
               bold: true,
+              color: '000000',
             }),
           })
         );
@@ -2051,6 +2063,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 12,
                 bold: true,
+                color: '000000',
               }),
             ],
           })
@@ -2067,6 +2080,7 @@ export async function compileProjectToDocx(
                 fontFamily: style.fonts.heading,
                 sizePt: 12,
                 bold: true,
+                color: '000000',
               }),
             ],
           })
@@ -2108,6 +2122,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: 26,
             bold: true,
+            color: '000000',
           }),
         })
       );
@@ -2181,6 +2196,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: 16,
             bold: true,
+            color: '000000',
           }),
         ],
       }),
@@ -2220,6 +2236,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: 16,
             bold: true,
+            color: '000000',
           }),
         ],
       }),
@@ -2282,6 +2299,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 15,
               bold: true,
+              color: '000000',
             }),
           ],
         }),
@@ -2308,6 +2326,7 @@ export async function compileProjectToDocx(
               fontFamily: style.fonts.heading,
               sizePt: 15,
               bold: true,
+              color: '000000',
             }),
           ],
         }),
@@ -2333,6 +2352,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: style.headings.h2.fontSizePt,
             bold: true,
+            color: '000000',
           }),
         ],
       }),
@@ -2385,6 +2405,7 @@ export async function compileProjectToDocx(
             fontFamily: style.fonts.heading,
             sizePt: 14,
             bold: true,
+            color: '000000',
           }),
         ],
       }),
@@ -2494,6 +2515,7 @@ export async function compileProjectToDocx(
           contentWidthTwips
         ),
         new Paragraph({
+          style: 'TableofFigures',
           bidirectional: isRtl,
           children: [new SimpleField(`TOC \\h \\z \\c "${seqTableId}"`)],
         }),
@@ -2509,6 +2531,7 @@ export async function compileProjectToDocx(
           contentWidthTwips
         ),
         new Paragraph({
+          style: 'TableofFigures',
           bidirectional: isRtl,
           children: [new SimpleField(`TOC \\h \\z \\c "${seqFigureId}"`)],
         }),
@@ -2524,6 +2547,7 @@ export async function compileProjectToDocx(
           contentWidthTwips
         ),
         new Paragraph({
+          style: 'TableofFigures',
           bidirectional: isRtl,
           children: [new SimpleField(`TOC \\h \\z \\c "${seqChartId}"`)],
         }),
@@ -2633,6 +2657,7 @@ export async function compileProjectToDocx(
               fontFamily: enFont,
               sizePt: 14,
               bold: true,
+              color: '000000',
               forceLtr: true,
             }),
           ],
@@ -2700,6 +2725,7 @@ export async function compileProjectToDocx(
               fontFamily: enFont,
               sizePt: 14,
               bold: true,
+              color: '000000',
               forceLtr: true,
             }),
           ],
@@ -2819,6 +2845,7 @@ export async function compileProjectToDocx(
                 fontFamily: enFont,
                 sizePt: item.sizePt,
                 bold: true,
+                color: '000000',
                 forceLtr: true,
               }),
             ],

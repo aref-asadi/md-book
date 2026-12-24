@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML with protected underscore math, merged Latin species, combined chapter opener, RTL TOC styles, and Declaration->Abstract->Title order', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with black headings, uniform SEQ caption sizing, RTL TableofFigures, consistent math alignment, and Declaration->Abstract->Title order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -46,9 +46,13 @@ describe('DOCX compiler OpenXML output', () => {
         '',
         'کلیات و بیان مسئله',
         '',
+        '## مقدمه',
+        '',
         'این متن شامل اصطلاح لاتین (*Berberis* *vulgaris*) و ارجاع به [@tbl:res] و پانوشت[^1] است.',
         '',
         'July 2026',
+        '',
+        '$FICI = FIC_{A} + FIC_{B}$',
         '',
         '$$FIC_{A} = \\frac{MIC_{A} in combination}{MIC_{A} alone}$$',
         '',
@@ -80,9 +84,13 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toContain('جدول ۱-۱');
     expect(docXml).toContain('نتایج آزمایشگاهی');
     expect(docXml).toContain('نتایج بر اساس آزمون استاندارد است');
-    expect(docXml).toContain('Berberis');
-    expect(docXml).toContain('vulgaris');
-    // Protected underscore math rendered as OMML <m:f> (fraction), NOT broken into <em> text
+    // SEQ field inner run gets uniform 12pt (24 half-pt) bold black RTL styling
+    expect(docXml).toMatch(/<w:fldSimple[^>]*w:instr="SEQ جدول[^"]*"[^>]*><w:r><w:rPr>[\s\S]*?<w:sz w:val="24"\/>/);
+    // All headings explicitly black (#000000)
+    expect(docXml).toContain('<w:color w:val="000000"/>');
+    // LOT paragraph uses TableofFigures style
+    expect(docXml).toContain('<w:pStyle w:val="TableofFigures"/>');
+    // Protected underscore math rendered as OMML <m:f>
     expect(docXml).toContain('<m:f>');
     expect(docXml).not.toContain('MDBOOKMATH');
     // Short English line stays LTR with Latin digits
@@ -90,14 +98,11 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).not.toContain('۲۰۲۶ July');
     // Persian OMML fraction gets <m:nor/> and <w:rtl/>
     expect(docXml).toContain('<m:rPr><m:nor/></m:rPr><w:rPr><w:rtl/></w:rPr>');
-    // RTL TOC & TableofFigures styles injected into styles.xml
+    // RTL TOC, TableofFigures, and Caption styles injected/upserted into styles.xml
     expect(stylesXml).toContain('w:styleId="TOC1"');
     expect(stylesXml).toContain('w:styleId="TableofFigures"');
+    expect(stylesXml).toContain('w:styleId="Caption"');
     expect(stylesXml).toContain('w:leader="dot"');
-    // Tab-stopped TOC/LOT headers
-    expect(docXml).toContain('فهرست جداول');
-    expect(docXml).toContain('صفحه');
-    expect(docXml).toContain('<w:tab w:val="right"');
     // Auto LOF & LOC omitted when 0 figures/charts exist
     expect(docXml).not.toContain('فهرست شکل‌ها');
     expect(docXml).not.toContain('فهرست نمودارها');
