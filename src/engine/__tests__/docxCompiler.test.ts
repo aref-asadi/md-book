@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML with strict RTL TableofFigures, black headings, uniform SEQ caption sizing, and Declaration->Abstract->Title order', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with strict RTL TableofFigures, 1-3 TOC, black headings, uniform SEQ caption sizing, and Declaration->Abstract->Title order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -79,6 +79,7 @@ describe('DOCX compiler OpenXML output', () => {
     const footnotesXml = await zip.file('word/footnotes.xml')?.async('string');
 
     expect(docXml).toBeTruthy();
+    expect(docXml).toContain('TOC \\o "1-3"');
     expect(docXml).toContain('فهرست جداول');
     expect(docXml).toContain('فهرست شکل‌ها');
     expect(docXml).toContain('فصل اول');
@@ -118,7 +119,7 @@ describe('DOCX compiler OpenXML output', () => {
     expect(footnotesXml).toContain('پاراگراف دوم پانوشت آزمایشی');
   });
 
-  it('compiles PubLab editorial books with centered H3 subheadings, TOC-indexed :::part (stripping #), combined chapter+subtitle, intact apostrophes/emails/AT&T, and no empty table captions', async () => {
+  it('compiles PubLab editorial books with right-aligned H3 excluded from TOC (1-2), zero heading indent, editorial blockquotes & captions, intact apostrophes/emails/AT&T, and no empty table captions', async () => {
     const publabPreset = getPresetById('book-startuplab-editorial');
     const project: BookProject = {
       id: 'test-publab',
@@ -155,11 +156,18 @@ describe('DOCX compiler OpenXML output', () => {
         '',
         '### درک پارادوکس رفاه',
         '',
+        '> صفحه‌آرایی خوب دیده نمی‌شود؛ تنها خواندن را لذت‌بخش‌تر می‌کند.',
+        '',
         "برای مثال شرکت AT&T و کتاب The White Man's Burden و Why Economics Can't Explain the Modern World.",
         '',
+        'جدول: مقایسه درآمد سرانه',
         '| کشور | درآمد |',
         '|---|---|',
         '| بوروندی | ۳۱۵ دلار |',
+        '',
+        '| ستون ۱ | ستون ۲ |',
+        '|---|---|',
+        '| الف | ب |',
       ].join('\n'),
     };
 
@@ -168,6 +176,11 @@ describe('DOCX compiler OpenXML output', () => {
     const docXml = await zip.file('word/document.xml')?.async('string');
 
     expect(docXml).toBeTruthy();
+    // Book TOC uses 1-2 only so H3 subheadings do NOT appear in TOC
+    expect(docXml).toContain('TOC \\o "1-2"');
+    // PubLab H3 subheading is right-aligned and has zero first-line indent
+    expect(publabPreset.config.headings.h3.alignment).toBe('right');
+    expect(docXml).toContain('w:firstLine="0"');
     // :::part strips raw `#` and uses Heading1 so it enters TOC
     expect(docXml).not.toContain('# قدرت نوآوری');
     expect(docXml).toContain('قدرت نوآوری‌های بازارآفرین');
@@ -175,15 +188,20 @@ describe('DOCX compiler OpenXML output', () => {
     // Combined chapter + subtitle in one Heading2 paragraph
     expect(docXml).toContain('فصل اول');
     expect(docXml).toContain('مقدمه‌ای بر پارادوکس رفاه');
-    // PubLab H3 subheading is centered
-    expect(publabPreset.config.headings.h3.alignment).toBe('center');
+    // Editorial blockquote gets soft shading (F8FAFC) and accent bar (0F4761)
+    expect(docXml).toContain('w:fill="F8FAFC"');
+    expect(docXml).toContain('w:color="0F4761"');
+    // Editorial caption: bold 0F4761 label + regular 334155 description text
+    expect(docXml).toContain('<w:color w:val="0F4761"/>');
+    expect(docXml).toContain('<w:color w:val="334155"/>');
     // Emails, @handles, AT&T, and apostrophes kept intact in single LTR runs
     expect(docXml).toContain('>aref@startuplab.site<');
     expect(docXml).toContain('>@startuplabinternational<');
     expect(docXml).toContain('>AT&amp;T<');
     expect(docXml).toContain(">The White Man's Burden<");
     expect(docXml).toContain(">Why Economics Can't Explain the Modern World<");
-    // Untitled book table must NOT get an empty `SEQ جدول` caption
-    expect(docXml).not.toContain('SEQ جدول');
+    // Only the titled table gets a SEQ caption (1 occurrence, not 2)
+    const seqMatches = docXml!.match(/SEQ جدول/g) ?? [];
+    expect(seqMatches.length).toBe(1);
   });
 });

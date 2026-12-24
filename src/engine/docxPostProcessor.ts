@@ -123,18 +123,22 @@ function upgradeSimpleTocFieldsToComplex(documentXml: string, style: BookStyleCo
 
 /**
  * Styles the inner `<w:r>` inside `<w:fldSimple w:instr="SEQ ...">` so the SEQ number
- * matches the exact caption font, size, bold weight, black color, and RTL direction
- * of the surrounding caption prefix (`جدول ۴-۱`).
+ * matches the exact caption font, size, bold weight, color, and RTL direction
+ * of the surrounding caption prefix (`جدول ۴-۱` or `شکل ۱`).
  */
 function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string {
   const capFont = xmlEscape(style.fonts.caption);
   const capHalfPt = Math.round(style.captionFontSizePt * 2);
   const isRtl = style.direction === 'rtl';
+  const labelColor =
+    !style.editorial.chapterPrefixedCaptions && style.headings.h4.colorHex
+      ? style.headings.h4.colorHex.replace(/^#/, '')
+      : '000000';
   const rPrXml =
     `<w:rPr>` +
     `<w:rFonts w:ascii="${capFont}" w:hAnsi="${capFont}" w:eastAsia="${capFont}" w:cs="${capFont}"/>` +
     `<w:b/><w:bCs/>` +
-    `<w:color w:val="000000"/>` +
+    `<w:color w:val="${labelColor}"/>` +
     `<w:sz w:val="${capHalfPt}"/><w:szCs w:val="${capHalfPt}"/>` +
     (isRtl ? '<w:rtl/>' : '') +
     `</w:rPr>`;
@@ -178,6 +182,7 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
   const capFont = xmlEscape(style.fonts.caption);
   const bodyHalfPt = Math.round(style.body.fontSizePt * 2);
   const capHalfPt = Math.round(style.captionFontSizePt * 2);
+  const isBookEditorial = !style.editorial.chapterPrefixedCaptions && Boolean(style.headings.h4.colorHex);
 
   // 1. Ensure Normal style has <w:bidi/> in RTL documents
   if (isRtl) {
@@ -193,7 +198,7 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     );
   }
 
-  // 2. Force Heading1..Heading4 default colors to black (unless preset explicitly specifies colorHex)
+  // 2. Force Heading1..Heading4 default colors (black unless preset specifies colorHex) and zero first-line indent
   (['h1', 'h2', 'h3', 'h4'] as const).forEach((key, idx) => {
     const hId = `Heading${idx + 1}`;
     const targetColor = (style.headings[key].colorHex || '000000').replace(/^#/, '');
@@ -202,14 +207,20 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
       'g'
     );
     out = out.replace(hRegex, (block) => {
-      if (/<w:color\b[^>]*\/>/.test(block)) {
-        return block.replace(/<w:color\b[^>]*\/>/g, `<w:color w:val="${targetColor}"/>`);
+      let updated = block;
+      if (/<w:color\b[^>]*\/>/.test(updated)) {
+        updated = updated.replace(/<w:color\b[^>]*\/>/g, `<w:color w:val="${targetColor}"/>`);
+      } else {
+        updated = updated.replace('</w:rPr>', `<w:color w:val="${targetColor}"/></w:rPr>`);
       }
-      return block.replace('</w:rPr>', `<w:color w:val="${targetColor}"/></w:rPr>`);
+      if (updated.includes('<w:pPr>') && !updated.includes('<w:ind')) {
+        updated = updated.replace('<w:pPr>', '<w:pPr><w:ind w:left="0" w:right="0" w:firstLine="0"/>');
+      }
+      return updated;
     });
   });
 
-  // 3. Upsert Caption style so SEQ fields inherit exact caption size/bold/black/RTL
+  // 3. Upsert Caption style (zero first-line indent; editorial book vs strict academic thesis)
   const captionStyleXml =
     `<w:style w:type="paragraph" w:styleId="Caption">` +
     `<w:name w:val="caption"/>` +
@@ -217,12 +228,13 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     `<w:next w:val="Normal"/>` +
     `<w:pPr>` +
     (isRtl ? '<w:bidi/>' : '') +
+    `<w:ind w:firstLine="0"/>` +
     `<w:jc w:val="center"/>` +
     `</w:pPr>` +
     `<w:rPr>` +
     `<w:rFonts w:ascii="${capFont}" w:hAnsi="${capFont}" w:eastAsia="${capFont}" w:cs="${capFont}"/>` +
-    `<w:b/><w:bCs/>` +
-    `<w:color w:val="000000"/>` +
+    (isBookEditorial ? '' : '<w:b/><w:bCs/>') +
+    `<w:color w:val="${isBookEditorial ? '334155' : '000000'}"/>` +
     `<w:sz w:val="${capHalfPt}"/><w:szCs w:val="${capHalfPt}"/>` +
     (isRtl ? '<w:rtl/><w:lang w:val="en-US" w:bidi="fa-IR"/>' : '') +
     `</w:rPr>` +
