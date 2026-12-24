@@ -92,9 +92,9 @@ export const App: React.FC = () => {
         getReferenceTemplate(),
       ]);
 
-      // One-time migration (v17): clear stale IndexedDB override for PubLab so "(ویرایش‌شده)"
-      // disappears and the updated centered-subheading PubLab preset takes effect immediately.
-      const publabMigrationKey = 'mdbook_publab_v17_clean';
+      // One-time migration (v18): clear stale IndexedDB override for PubLab so "(ویرایش‌شده)"
+      // disappears and the updated right-aligned H3/H4 PubLab preset takes effect immediately.
+      const publabMigrationKey = 'mdbook_publab_v18_clean';
       if (!localStorage.getItem(publabMigrationKey)) {
         if (presets.some((pr) => pr.id === 'book-startuplab-editorial')) {
           await deleteCustomPreset('book-startuplab-editorial');

@@ -438,6 +438,7 @@ function buildListTitleAndColumnHeader(
     bidirectional: isRtl,
     alignment: AlignmentType.CENTER,
     keepNext: true,
+    indent: { left: 0, right: 0, firstLine: 0 },
     spacing: { before: ptToTwips(16), after: ptToTwips(14) },
     children: [
       createTextRun(listTitle, style, {
@@ -456,6 +457,7 @@ function buildListTitleAndColumnHeader(
   const colHeaderPara = new Paragraph({
     bidirectional: true,
     alignment: AlignmentType.RIGHT,
+    indent: { left: 0, right: 0, firstLine: 0 },
     spacing: { before: ptToTwips(4), after: ptToTwips(10) },
     tabStops: [
       {
@@ -538,6 +540,7 @@ function buildHeadingParagraphs(
           alignment: AlignmentType.CENTER,
           pageBreakBefore: shouldBreak,
           keepNext: true,
+          indent: { left: 0, right: 0, firstLine: 0 },
           spacing: {
             before: topSpaceTwips,
             after: ptToTwips(24),
@@ -569,6 +572,7 @@ function buildHeadingParagraphs(
         bidirectional: isRtl,
         alignment: AlignmentType.CENTER,
         pageBreakBefore: shouldBreak,
+        indent: { left: 0, right: 0, firstLine: 0 },
         spacing: {
           before: topSpaceTwips,
           after: ptToTwips(spec.spaceAfterPt),
@@ -595,6 +599,7 @@ function buildHeadingParagraphs(
         pageBreakBefore: shouldBreak,
         keepNext: spec.keepNext,
         keepLines: spec.keepLines,
+        indent: { left: 0, right: 0, firstLine: 0 },
         spacing: {
           before: ptToTwips(spec.spaceBeforePt),
           after: ptToTwips(spec.spaceAfterPt),
@@ -659,6 +664,7 @@ function buildHeadingParagraphs(
       pageBreakBefore: shouldBreak,
       keepNext: spec.keepNext,
       keepLines: spec.keepLines,
+      indent: { left: 0, right: 0, firstLine: 0 },
       spacing: {
         before: ptToTwips(spec.spaceBeforePt),
         after: ptToTwips(spec.spaceAfterPt),
@@ -769,7 +775,8 @@ function buildSeqCaptionChildren(
   style: BookStyleConfig,
   chapterCount: number,
   fallbackNumber: number,
-  captionText?: string
+  captionText?: string,
+  isThesis = false
 ): ParagraphChild[] {
   const isFa = style.language === 'fa';
   const seqIdentifier =
@@ -790,12 +797,19 @@ function buildSeqCaptionChildren(
     ? `SEQ ${seqIdentifier} \\* ARABIC \\s 1`
     : `SEQ ${seqIdentifier} \\* ARABIC`;
 
+  // In books: bold accent-colored label (`شکل ۱:`) + lighter regular-weight slate description.
+  // In theses: strict all-black bold caption per university guideline.
+  const labelColor = isThesis
+    ? '000000'
+    : (style.headings.h4.colorHex || '0F4761').replace(/^#/, '');
+  const descColor = isThesis ? '000000' : '334155';
+
   const children: ParagraphChild[] = [
     createTextRun(`${seqIdentifier} `, style, {
       fontFamily: style.fonts.caption,
       sizePt: style.captionFontSizePt,
       bold: true,
-      color: '000000',
+      color: labelColor,
     }),
   ];
 
@@ -808,7 +822,7 @@ function buildSeqCaptionChildren(
           fontFamily: style.fonts.caption,
           sizePt: style.captionFontSizePt,
           bold: true,
-          color: '000000',
+          color: labelColor,
         }
       )
     );
@@ -818,12 +832,18 @@ function buildSeqCaptionChildren(
 
   if (captionText?.trim()) {
     children.push(
-      ...createBidiTextRuns(`: ${captionText.trim()}`, style, {
+      createTextRun(': ', style, {
         fontFamily: style.fonts.caption,
         sizePt: style.captionFontSizePt,
-        bold: isFa,
+        bold: true,
+        color: labelColor,
+      }),
+      ...createBidiTextRuns(captionText.trim(), style, {
+        fontFamily: style.fonts.caption,
+        sizePt: style.captionFontSizePt,
+        bold: isThesis && isFa,
         italics: !isFa && kind !== 'table',
-        color: '000000',
+        color: descColor,
       })
     );
   }
@@ -953,6 +973,7 @@ export async function compileProjectToDocx(
           new Paragraph({
             bidirectional: !noteIsLatin && isRtl,
             alignment: noteIsLatin ? AlignmentType.LEFT : mapAlignment('right', isRtl),
+            indent: { firstLine: 0 },
             spacing: { before: ptToTwips(4), after: ptToTwips(16), line: 240 },
             children: noteIsLatin
               ? [
@@ -979,7 +1000,6 @@ export async function compileProjectToDocx(
         if (blk.kind === 'part') {
           popRedundantPageBreak();
           const partLabel = blk.title || (style.language === 'fa' ? 'بخش' : 'Part');
-          // Strip leading `#` if user wrote `# عنوان بخش` inside `:::part`
           const cleanPartBody = blk.body.replace(/^#+\s*/m, '').trim();
           currentChunk.push(
             new Paragraph({
@@ -987,6 +1007,7 @@ export async function compileProjectToDocx(
               bidirectional: isRtl,
               alignment: AlignmentType.CENTER,
               pageBreakBefore: true,
+              indent: { left: 0, right: 0, firstLine: 0 },
               spacing: { before: ptToTwips(160), after: ptToTwips(24), line: 360 },
               children: [
                 createTextRun(`• ${partLabel} •`, style, {
@@ -1014,20 +1035,24 @@ export async function compileProjectToDocx(
           const lines = blk.body.split(/\r?\n/).filter((l) => l.trim().length > 0);
           const quoteBody = lines.length > 1 ? lines.slice(0, -1).join(' ') : blk.body;
           const attribution = lines.length > 1 ? lines[lines.length - 1] : blk.title;
+          const epiIndent = mmToTwips(Math.max(14, style.blockquoteIndentMm + 4));
 
           currentChunk.push(
             new Paragraph({
               bidirectional: isRtl,
               alignment: AlignmentType.CENTER,
-              spacing: { before: ptToTwips(12), after: ptToTwips(4), line: 280 },
+              keepNext: Boolean(attribution),
+              keepLines: true,
+              spacing: { before: ptToTwips(14), after: ptToTwips(4), line: 276 },
               indent: {
-                left: mmToTwips(style.blockquoteIndentMm),
-                right: mmToTwips(style.blockquoteIndentMm),
+                left: epiIndent,
+                right: epiIndent,
+                firstLine: 0,
               },
               border: {
-                top: { color: '0F4761', space: 8, style: BorderStyle.SINGLE, size: 4 },
+                top: { color: 'CBD5E1', space: 8, style: BorderStyle.SINGLE, size: 4 },
                 bottom: !attribution
-                  ? { color: '0F4761', space: 8, style: BorderStyle.SINGLE, size: 4 }
+                  ? { color: 'CBD5E1', space: 8, style: BorderStyle.SINGLE, size: 4 }
                   : undefined,
               },
               children: createBidiTextRuns(quoteBody, style, {
@@ -1038,22 +1063,25 @@ export async function compileProjectToDocx(
             })
           );
           if (attribution) {
+            const cleanAttr = attribution.replace(/^[•\-–—]\s*/, '').trim();
             currentChunk.push(
               new Paragraph({
                 bidirectional: isRtl,
-                alignment: AlignmentType.CENTER,
-                spacing: { after: ptToTwips(16) },
+                alignment: AlignmentType.END,
+                keepLines: true,
+                spacing: { after: ptToTwips(18) },
                 indent: {
-                  left: mmToTwips(style.blockquoteIndentMm),
-                  right: mmToTwips(style.blockquoteIndentMm),
+                  left: epiIndent,
+                  right: epiIndent,
+                  firstLine: 0,
                 },
                 border: {
-                  bottom: { color: '0F4761', space: 8, style: BorderStyle.SINGLE, size: 4 },
+                  bottom: { color: 'CBD5E1', space: 8, style: BorderStyle.SINGLE, size: 4 },
                 },
-                children: createBidiTextRuns(attribution, style, {
+                children: createBidiTextRuns(`— ${cleanAttr}`, style, {
                   sizePt: Math.max(9, style.body.fontSizePt - 1),
                   bold: true,
-                  color: '64748B',
+                  color: '0F4761',
                 }),
               })
             );
@@ -1066,7 +1094,7 @@ export async function compileProjectToDocx(
               alignment: mapAlignment(style.body.alignment, isRtl),
               keepNext: true,
               spacing: { before: ptToTwips(10), after: ptToTwips(4) },
-              indent: { left: mmToTwips(4), right: mmToTwips(4) },
+              indent: { left: mmToTwips(4), right: mmToTwips(4), firstLine: 0 },
               shading: { type: ShadingType.CLEAR, fill: 'F1F5F9', color: 'auto' },
               border: {
                 top: { color: '94A3B8', size: 6, style: BorderStyle.SINGLE },
@@ -1094,7 +1122,7 @@ export async function compileProjectToDocx(
                 after: ptToTwips(14),
                 line: Math.round(style.body.lineSpacing * 230),
               },
-              indent: { left: mmToTwips(4), right: mmToTwips(4) },
+              indent: { left: mmToTwips(4), right: mmToTwips(4), firstLine: 0 },
               shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
               border: {
                 bottom: { color: '94A3B8', size: 6, style: BorderStyle.SINGLE },
@@ -1119,6 +1147,7 @@ export async function compileProjectToDocx(
       currentChunk.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
+          indent: { left: 0, right: 0, firstLine: 0 },
           spacing: { before: ptToTwips(12), after: ptToTwips(12) },
           children: [
             createTextRun('*   *   *', style, {
@@ -1167,8 +1196,6 @@ export async function compileProjectToDocx(
         popRedundantPageBreak();
       }
 
-      // Combine bare `فصل اول` (H1 or H2) with immediate short subtitle paragraph so both
-      // the visual opener and the Word Table of Contents display the complete chapter title.
       if (
         (levelNum === 1 || levelNum === 2) &&
         !hRaw.includes(':') &&
@@ -1242,6 +1269,7 @@ export async function compileProjectToDocx(
             currentChunk.push(
               new Paragraph({
                 alignment: AlignmentType.CENTER,
+                indent: { left: 0, right: 0, firstLine: 0 },
                 spacing: { before: ptToTwips(8), after: ptToTwips(8) },
                 children: [
                   new ImageRun({
@@ -1274,7 +1302,20 @@ export async function compileProjectToDocx(
             style: 'Caption',
             bidirectional: isRtl,
             alignment: AlignmentType.CENTER,
-            spacing: { before: ptToTwips(6), after: thesis.enabled ? mmToTwips(10) : ptToTwips(14) },
+            keepLines: true,
+            indent: thesis.enabled
+              ? { left: 0, right: 0, firstLine: 0 }
+              : { left: mmToTwips(8), right: mmToTwips(8), firstLine: 0 },
+            border: !thesis.enabled
+              ? {
+                  bottom: { color: 'E2E8F0', space: 5, style: BorderStyle.SINGLE, size: 4 },
+                }
+              : undefined,
+            spacing: {
+              before: ptToTwips(6),
+              after: thesis.enabled ? mmToTwips(10) : ptToTwips(14),
+              line: thesis.enabled ? undefined : 260,
+            },
             children: buildSeqCaptionChildren(
               isChart ? 'chart' : 'figure',
               style,
@@ -1286,12 +1327,14 @@ export async function compileProjectToDocx(
                 : isChart
                   ? chartCount
                   : figureCount,
-              cleanAlt
+              cleanAlt,
+              thesis.enabled
             ),
           });
 
           const imgPara = new Paragraph({
             alignment: AlignmentType.CENTER,
+            indent: { left: 0, right: 0, firstLine: 0 },
             keepNext: style.editorial.figureCaptionPosition === 'below',
             spacing: { before: thesis.enabled ? mmToTwips(10) : ptToTwips(12), after: ptToTwips(4) },
             children: [
@@ -1359,38 +1402,65 @@ export async function compileProjectToDocx(
     }
 
     if (token.type === 'blockquote_open') {
+      const bqTokens: MdToken[] = [];
       i += 1;
       while (i < tokens.length && tokens[i].type !== 'blockquote_close') {
-        if (tokens[i].type === 'inline') {
-          const bqIsLatin = isRtl && isPredominantlyLatin(tokens[i].content ?? '');
-          currentChunk.push(
-            new Paragraph({
-              bidirectional: bqIsLatin ? false : isRtl,
-              alignment: bqIsLatin ? AlignmentType.LEFT : mapAlignment(style.body.alignment, isRtl),
-              spacing: {
-                before: ptToTwips(6),
-                after: ptToTwips(6),
-                line: Math.round(style.body.lineSpacing * 240),
-              },
-              indent: {
-                left: mmToTwips(style.blockquoteIndentMm),
-                right: mmToTwips(style.blockquoteIndentMm),
-              },
-              border:
-                isRtl && !bqIsLatin
-                  ? { right: { color: '64748B', space: 8, style: BorderStyle.SINGLE, size: 12 } }
-                  : { left: { color: '64748B', space: 8, style: BorderStyle.SINGLE, size: 12 } },
-              children: parseInlineRuns(tokens[i].children ?? [], style, footnotesByLabel, mathMap, {
-                fontFamily: bqIsLatin ? style.fonts.latinFallback || 'Times New Roman' : undefined,
-                sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
-                color: '334155',
-                forceLtr: bqIsLatin,
-              }),
-            })
-          );
-        }
+        if (tokens[i].type === 'inline') bqTokens.push(tokens[i]);
         i += 1;
       }
+
+      const bqAccentColor = thesis.enabled
+        ? '64748B'
+        : (style.headings.h4.colorHex || '0F4761').replace(/^#/, '');
+
+      bqTokens.forEach((bqTok, bqIdx) => {
+        const bqIsLatin = isRtl && isPredominantlyLatin(bqTok.content ?? '');
+        const isFirst = bqIdx === 0;
+        const isLast = bqIdx === bqTokens.length - 1;
+        const accentSideBorder = {
+          color: bqAccentColor,
+          space: 10,
+          style: BorderStyle.SINGLE,
+          size: thesis.enabled ? 12 : 18,
+        };
+
+        currentChunk.push(
+          new Paragraph({
+            bidirectional: bqIsLatin ? false : isRtl,
+            alignment: bqIsLatin ? AlignmentType.LEFT : mapAlignment(style.body.alignment, isRtl),
+            keepLines: true,
+            spacing: {
+              before: ptToTwips(isFirst ? (thesis.enabled ? 6 : 10) : 4),
+              after: ptToTwips(isLast ? (thesis.enabled ? 6 : 10) : 4),
+              line: Math.round(style.body.lineSpacing * (thesis.enabled ? 240 : 225)),
+            },
+            indent: {
+              left: mmToTwips(style.blockquoteIndentMm),
+              right: mmToTwips(style.blockquoteIndentMm),
+              firstLine: 0,
+            },
+            shading: !thesis.enabled
+              ? { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' }
+              : undefined,
+            border: {
+              ...(isRtl && !bqIsLatin ? { right: accentSideBorder } : { left: accentSideBorder }),
+              ...(!thesis.enabled && isFirst
+                ? { top: { color: 'E2E8F0', space: 6, style: BorderStyle.SINGLE, size: 4 } }
+                : {}),
+              ...(!thesis.enabled && isLast
+                ? { bottom: { color: 'E2E8F0', space: 6, style: BorderStyle.SINGLE, size: 4 } }
+                : {}),
+            },
+            children: parseInlineRuns(bqTok.children ?? [], style, footnotesByLabel, mathMap, {
+              fontFamily: bqIsLatin ? style.fonts.latinFallback || 'Times New Roman' : undefined,
+              sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
+              color: thesis.enabled ? '334155' : '1E293B',
+              forceLtr: bqIsLatin,
+            }),
+          })
+        );
+      });
+
       lastWasManualPageBreak = false;
       justAfterHeading = false;
       i += 1;
@@ -1468,7 +1538,7 @@ export async function compileProjectToDocx(
           alignment: AlignmentType.LEFT,
           keepLines: true,
           spacing: { before: ptToTwips(8), after: ptToTwips(8), line: 276 },
-          indent: { left: mmToTwips(4), right: mmToTwips(4) },
+          indent: { left: mmToTwips(4), right: mmToTwips(4), firstLine: 0 },
           shading: { type: ShadingType.CLEAR, fill: 'F1F5F9', color: 'auto' },
           border: {
             top: { color: 'CBD5E1', size: 4, style: BorderStyle.SINGLE },
@@ -1588,6 +1658,7 @@ export async function compileProjectToDocx(
               new Paragraph({
                 bidirectional: cellIsLatin ? false : isRtl,
                 alignment: AlignmentType.CENTER,
+                indent: { left: 0, right: 0, firstLine: 0 },
                 spacing: { line: 240 },
                 children: parseInlineRuns(
                   inlineTok?.children ?? [],
@@ -1650,9 +1721,14 @@ export async function compileProjectToDocx(
           bidirectional: isRtl,
           alignment: AlignmentType.CENTER,
           keepNext: style.editorial.tableCaptionPosition === 'above',
+          keepLines: true,
+          indent: thesis.enabled
+            ? { left: 0, right: 0, firstLine: 0 }
+            : { left: mmToTwips(8), right: mmToTwips(8), firstLine: 0 },
           spacing: {
-            before: thesis.enabled ? ptToTwips(24) : ptToTwips(12),
-            after: ptToTwips(6),
+            before: thesis.enabled ? ptToTwips(24) : ptToTwips(8),
+            after: thesis.enabled ? ptToTwips(6) : ptToTwips(12),
+            line: thesis.enabled ? undefined : 260,
           },
           children: buildSeqCaptionChildren(
             'table',
@@ -1661,7 +1737,8 @@ export async function compileProjectToDocx(
             style.editorial.chapterPrefixedCaptions && chapterCount > 0
               ? chapterTableCount
               : tableCount,
-            captionMeta?.title
+            captionMeta?.title,
+            thesis.enabled
           ),
         });
         if (style.editorial.tableCaptionPosition === 'above') {
@@ -1702,6 +1779,7 @@ export async function compileProjectToDocx(
         alignment: mapAlignment(style.headings.h1.alignment, isRtl),
         pageBreakBefore: true,
         keepNext: true,
+        indent: { left: 0, right: 0, firstLine: 0 },
         spacing: { before: ptToTwips(24), after: ptToTwips(14) },
         children: [
           createTextRun(style.citations.bibliographyHeading, style, {
@@ -1764,6 +1842,7 @@ export async function compileProjectToDocx(
         alignment: AlignmentType.CENTER,
         pageBreakBefore: true,
         keepNext: true,
+        indent: { left: 0, right: 0, firstLine: 0 },
         spacing: { before: ptToTwips(24), after: ptToTwips(16) },
         children: [
           createTextRun(headingTitle, style, {
@@ -2536,7 +2615,9 @@ export async function compileProjectToDocx(
       ),
       new TableOfContents('', {
         hyperlink: true,
-        headingStyleRange: '1-3',
+        // Books include H1 (Parts/Preface) + H2 (Chapters) only; H3 subheadings stay out of TOC.
+        // Theses include H1–H3 per university guidelines.
+        headingStyleRange: thesis.enabled ? '1-3' : '1-2',
       }),
     ];
 
@@ -2545,6 +2626,7 @@ export async function compileProjectToDocx(
         new Paragraph({
           bidirectional: isRtl,
           alignment: AlignmentType.CENTER,
+          indent: { left: 0, right: 0, firstLine: 0 },
           spacing: { before: ptToTwips(32), after: ptToTwips(8), line: 260 },
           border: {
             top: { color: 'CBD5E1', space: 8, style: BorderStyle.SINGLE, size: 6 },
