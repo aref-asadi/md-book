@@ -101,7 +101,6 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toContain('July 2026');
     expect(docXml).not.toContain('۲۰۲۶ July');
     expect(docXml).toContain('<m:rPr><m:nor/></m:rPr><w:rPr><w:rtl/></w:rPr>');
-    // Strict RTL TOC and TableofFigures styles (<w:bidi/> + <w:jc w:val="right"/>)
     expect(stylesXml).toContain('w:styleId="TOC1"');
     expect(stylesXml).toContain('w:styleId="TableofFigures"');
     expect(stylesXml).toContain('w:styleId="Caption"');
@@ -119,7 +118,7 @@ describe('DOCX compiler OpenXML output', () => {
     expect(footnotesXml).toContain('پاراگراف دوم پانوشت آزمایشی');
   });
 
-  it('compiles PubLab editorial books with intact LTR emails/@handles/AT&T and omits bogus empty captions on untitled tables', async () => {
+  it('compiles PubLab editorial books with centered H3 subheadings, TOC-indexed :::part (stripping #), combined chapter+subtitle, intact apostrophes/emails/AT&T, and no empty table captions', async () => {
     const publabPreset = getPresetById('book-startuplab-editorial');
     const project: BookProject = {
       id: 'test-publab',
@@ -146,9 +145,17 @@ describe('DOCX compiler OpenXML output', () => {
         'کانال تلگرام: @startuplabinternational',
         ':::',
         '',
-        '# فصل اول: مقدمه‌ای بر پارادوکس رفاه',
+        ':::part بخش اول',
+        '# قدرت نوآوری‌های بازارآفرین',
+        ':::',
         '',
-        'برای مثال شرکت AT&T فرصت تلفن همراه را از دست داد.',
+        '## فصل اول',
+        '',
+        'مقدمه‌ای بر پارادوکس رفاه',
+        '',
+        '### درک پارادوکس رفاه',
+        '',
+        "برای مثال شرکت AT&T و کتاب The White Man's Burden و Why Economics Can't Explain the Modern World.",
         '',
         '| کشور | درآمد |',
         '|---|---|',
@@ -161,10 +168,21 @@ describe('DOCX compiler OpenXML output', () => {
     const docXml = await zip.file('word/document.xml')?.async('string');
 
     expect(docXml).toBeTruthy();
-    // Emails, @handles, and AT&T kept intact in single LTR runs
+    // :::part strips raw `#` and uses Heading1 so it enters TOC
+    expect(docXml).not.toContain('# قدرت نوآوری');
+    expect(docXml).toContain('قدرت نوآوری‌های بازارآفرین');
+    expect(docXml).toContain('<w:pStyle w:val="Heading1"/>');
+    // Combined chapter + subtitle in one Heading2 paragraph
+    expect(docXml).toContain('فصل اول');
+    expect(docXml).toContain('مقدمه‌ای بر پارادوکس رفاه');
+    // PubLab H3 subheading is centered
+    expect(publabPreset.config.headings.h3.alignment).toBe('center');
+    // Emails, @handles, AT&T, and apostrophes kept intact in single LTR runs
     expect(docXml).toContain('>aref@startuplab.site<');
     expect(docXml).toContain('>@startuplabinternational<');
     expect(docXml).toContain('>AT&amp;T<');
+    expect(docXml).toContain(">The White Man's Burden<");
+    expect(docXml).toContain(">Why Economics Can't Explain the Modern World<");
     // Untitled book table must NOT get an empty `SEQ جدول` caption
     expect(docXml).not.toContain('SEQ جدول');
   });

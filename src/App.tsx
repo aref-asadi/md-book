@@ -46,7 +46,7 @@ import {
 import { buildPresetJsonBlob, parsePresetJson } from './services/presetTransfer';
 import { exportProjectZip, importProjectZip } from './services/projectArchive';
 import { parseExtendedFrontmatter } from './engine/markdownDocumentParser';
-import { BUILTIN_PRESETS } from './presets';
+import { BUILTIN_PRESETS, getPresetById } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
 import { DocumentOutline, type OutlineItem } from './components/DocumentOutline';
@@ -84,13 +84,25 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     (async () => {
-      const [fonts, media, presets, savedProjects, refTpl] = await Promise.all([
+      let [fonts, media, presets, savedProjects, refTpl] = await Promise.all([
         hydrateFontVault(),
         listMediaAssets(),
         listCustomPresets(),
         listProjects(),
         getReferenceTemplate(),
       ]);
+
+      // One-time migration (v17): clear stale IndexedDB override for PubLab so "(ویرایش‌شده)"
+      // disappears and the updated centered-subheading PubLab preset takes effect immediately.
+      const publabMigrationKey = 'mdbook_publab_v17_clean';
+      if (!localStorage.getItem(publabMigrationKey)) {
+        if (presets.some((pr) => pr.id === 'book-startuplab-editorial')) {
+          await deleteCustomPreset('book-startuplab-editorial');
+          presets = presets.filter((pr) => pr.id !== 'book-startuplab-editorial');
+        }
+        localStorage.setItem(publabMigrationKey, '1');
+      }
+
       setUploadedFonts(fonts);
       setMediaAssets(media);
       setCustomPresets(presets);
@@ -98,6 +110,13 @@ export const App: React.FC = () => {
 
       let activeProj: BookProject;
       if (savedProjects.length > 0) {
+        const freshPublab = getPresetById('book-startuplab-editorial');
+        savedProjects = savedProjects.map((sp) =>
+          sp.activePresetId === 'book-startuplab-editorial' &&
+          !presets.some((pr) => pr.id === 'book-startuplab-editorial')
+            ? { ...sp, style: structuredClone(freshPublab.config) }
+            : sp
+        );
         setProjects(savedProjects);
         activeProj = savedProjects[0];
         setProject(activeProj);
