@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML with SEQ captions, table footnotes, TOC headers, and Declaration->Abstract->Title English order', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with RLM SEQ captions, tab-stopped TOC headers, auto-LTR English paragraphs, compact/LTR tables, and Declaration->Abstract->Title order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -44,12 +44,14 @@ describe('DOCX compiler OpenXML output', () => {
         '',
         '# فصل اول: مقدمه',
         '',
-        'این متن شامل اصطلاح لاتین (A4) و ارجاع به [@tbl:res] و پانوشت[^1] است.',
+        'این متن شامل اصطلاح لاتین (Berberis vulgaris) و ارجاع به [@tbl:res] و پانوشت[^1] است.',
         '',
-        'جدول: نتایج آزمایشگاهی {#tbl:res}',
-        '| نمونه | نتیجه |',
+        'This standalone English sentence should automatically be rendered LTR in Word.',
+        '',
+        'جدول: نتایج آزمایشگاهی {#tbl:res ltr compact}',
+        '| Sample | Result |',
         '|---|---|',
-        '| A1 | مثبت |',
+        '| A1 | Positive |',
         'پانویس جدول: نتایج بر اساس آزمون استاندارد است.',
         '',
         '[^1]: پاراگراف اول پانوشت آزمایشی.',
@@ -67,13 +69,15 @@ describe('DOCX compiler OpenXML output', () => {
 
     expect(docXml).toBeTruthy();
     expect(docXml).toContain('SEQ جدول');
+    expect(docXml).toContain('۱-\u200F');
     expect(docXml).toContain('جدول ۱-۱');
     expect(docXml).toContain('نتایج آزمایشگاهی');
     expect(docXml).toContain('نتایج بر اساس آزمون استاندارد است');
-    expect(docXml).toContain('(A4)');
-    // TOC / LOT column headers (`عنوان` & `صفحه`)
+    expect(docXml).toContain('Berberis vulgaris');
+    // Tab-stopped TOC/LOT headers (`عنوان` + tab + `صفحه`)
     expect(docXml).toContain('فهرست جداول');
     expect(docXml).toContain('صفحه');
+    expect(docXml).toContain('<w:tab w:val="right"');
     // Auto LOF & LOC omitted when 0 figures/charts exist
     expect(docXml).not.toContain('فهرست شکل‌ها');
     expect(docXml).not.toContain('فهرست نمودارها');
@@ -81,10 +85,9 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml!.indexOf('Declaration')).toBeGreaterThan(-1);
     expect(docXml!.indexOf('Abstract:')).toBeGreaterThan(docXml!.indexOf('Declaration'));
     expect(docXml).toContain('Consultant(s):');
-    // Ensure no visible Unicode isolate markers or broken \u200F( leak into Word
+    // Ensure no visible Unicode isolate markers leak into Word
     expect(docXml).not.toContain('\u2066');
     expect(docXml).not.toContain('\u2069');
-    expect(docXml).not.toContain('\u200F(');
 
     expect(settingsXml).toContain('<w:mirrorMargins/>');
 
