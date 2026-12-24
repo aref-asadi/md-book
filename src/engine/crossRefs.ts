@@ -6,15 +6,6 @@ export interface ParsedFootnote {
   paragraphs: string[];
 }
 
-/**
- * Extracts standard and multi-paragraph Markdown footnotes:
- * ```markdown
- * [^1]: First paragraph of the footnote.
- *     Continuation of first paragraph.
- *
- *     Second paragraph of the same footnote (indented by 2+ spaces or tab).
- * ```
- */
 export function extractMultiParagraphFootnotes(markdown: string): {
   bodyMarkdown: string;
   footnotesByLabel: Map<string, ParsedFootnote>;
@@ -98,18 +89,6 @@ export interface CrossRefResult {
   tableNotesById: Map<string, string>;
 }
 
-/**
- * Parses:
- * - Table captions (`Table: ... {#tbl:id ltr compact}` or `جدول: ... {#tbl:id ltr compact}`)
- * - Table footnotes right below a table (`پانویس جدول: ...` or `Table note: ...`)
- * - Figure IDs (`![عنوان شکل {#fig:id}](path)`)
- * - Chart IDs & prefixes (`![نمودار: عنوان {#cht:id}](path)` or `![عنوان {#chart:id}](path)`)
- *
- * Resolves all cross-references `[@tbl:id]`, `[@fig:id]`, `[@cht:id]`, `[@chart:id]`
- * to localized numbered labels (e.g. `جدول ۱-۱`, `شکل ۴-۱`, `نمودار ۱-۱`).
- *
- * Must run BEFORE `processCitationsInMarkdown` so cross-refs are not treated as missing BibTeX keys.
- */
 export function resolveTableCaptionsAndCrossRefs(
   markdown: string,
   style: BookStyleConfig
@@ -157,7 +136,6 @@ export function resolveTableCaptionsAndCrossRefs(
       continue;
     }
 
-    // Track H1 chapters for chapter-prefixed numbering
     if (/^#\s+/.test(line)) {
       chapterCount += 1;
       chapterTableCount = 0;
@@ -168,7 +146,6 @@ export function resolveTableCaptionsAndCrossRefs(
       continue;
     }
 
-    // Detect table-specific footnote immediately beneath a table: `پانویس جدول: ...` or `Table note: ...`
     const tblNoteMatch = line.match(/^(?:پانویس جدول|توضیح جدول|Table note|Note)\s*[:：]\s*(.+)$/i);
     if (tblNoteMatch) {
       let prevIdx = outLines.length - 1;
@@ -186,7 +163,6 @@ export function resolveTableCaptionsAndCrossRefs(
       }
     }
 
-    // Detect explicit Table caption line: `Table: ... {#tbl:id ltr compact}` or `جدول: ... {#tbl:id}`
     const tblCapMatch = line.match(/^(?:Table|جدول)\s*[:：]\s*(.+)$/i);
     if (tblCapMatch) {
       let rawTitle = tblCapMatch[1].trim();
@@ -243,7 +219,6 @@ export function resolveTableCaptionsAndCrossRefs(
       continue;
     }
 
-    // Detect start of a GFM table (row followed by separator row `|---|`)
     if (
       /^\|.+\|/.test(line.trim()) &&
       i + 1 < lines.length &&
@@ -268,11 +243,17 @@ export function resolveTableCaptionsAndCrossRefs(
       pendingTableCaptionLabelId = undefined;
     }
 
-    // Detect standalone image (Figure or Chart) with optional `{#fig:id}` / `{#cht:id}` / `{#chart:id}`
+    // Standalone image: skip numbering if captionless (`![](path)` or `{nocaption}`)
     const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       let alt = imgMatch[1];
       const src = imgMatch[2];
+      if (!alt.trim() || /\{nocaption\}/i.test(alt)) {
+        outLines.push(line);
+        i += 1;
+        continue;
+      }
+
       const chartIdMatch = alt.match(/\s*\{#((?:cht|chart):[a-zA-Z0-9_:-]+)\}\s*$/);
       const figIdMatch = alt.match(/\s*\{#(fig:[a-zA-Z0-9_:-]+)\}\s*$/);
       const isExplicitChart = Boolean(chartIdMatch) || /^(?:نمودار|Chart)\s*[:：]/i.test(alt.trim());
