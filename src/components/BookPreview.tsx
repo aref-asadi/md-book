@@ -60,10 +60,11 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
     const { markdownWithTokens, blocks: editorialBlocks } = extractEditorialBlocks(
       parsedDoc.bodyMarkdown
     );
-    const { markdown: crossRefMd, tableCaptionsById } = resolveTableCaptionsAndCrossRefs(
-      markdownWithTokens,
-      style
-    );
+    const {
+      markdown: crossRefMd,
+      tableCaptionsById,
+      tableNotesById,
+    } = resolveTableCaptionsAndCrossRefs(markdownWithTokens, style);
     const { processedMarkdown, citedEntries } = processCitationsInMarkdown(
       crossRefMd,
       combinedRefs,
@@ -78,7 +79,6 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
 
     let rendered = renderMathInHtml(md.render(withBreaks));
 
-    // Inject universal editorial blocks (:::part, :::quote/epigraph, :::callout/summary)
     for (const [id, blk] of editorialBlocks.entries()) {
       let blockHtml = '';
       if (blk.kind === 'part') {
@@ -94,7 +94,6 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
       rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), blockHtml);
     }
 
-    // Inject explicit table captions
     let tblPreviewIdx = 0;
     for (const [id, meta] of tableCaptionsById.entries()) {
       tblPreviewIdx += 1;
@@ -103,7 +102,12 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
       rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), capHtml);
     }
 
-    // Collect TOC entries & apply auto-numbering
+    for (const [id, noteText] of tableNotesById.entries()) {
+      const noteIsLatin = !/[\u0600-\u06FF]/.test(noteText);
+      const noteHtml = `<div class="pv-table-note" dir="${noteIsLatin ? 'ltr' : style.direction}">${escapeHtml(noteText)}</div>`;
+      rendered = rendered.replace(new RegExp(`<!--\\s*${id}\\s*-->`, 'g'), noteHtml);
+    }
+
     const collectedToc: Array<{ level: number; text: string }> = [];
     const counters = [0, 0, 0, 0];
     const sep = style.language === 'fa' ? '-' : '.';
@@ -114,12 +118,16 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
       for (let k = lvl; k < 4; k++) counters[k] = 0;
       const plain = inner.replace(/<[^>]+>/g, '').trim();
       if (lvl <= 3) {
-        const prefixStr = style.editorial.autoNumberHeadings
-          ? `${counters.slice(0, lvl).map((n) => formatNumber(n, style.numerals)).join(sep)}. `
-          : '';
+        const prefixStr =
+          style.editorial.autoNumberHeadings && !(lvl === 1 && style.editorial.chapterTitleOnSeparatePage)
+            ? `${counters.slice(0, lvl).map((n) => formatNumber(n, style.numerals)).join(sep)}. `
+            : '';
         collectedToc.push({ level: lvl, text: `${prefixStr}${plain}` });
       }
-      if (style.editorial.autoNumberHeadings) {
+      if (
+        style.editorial.autoNumberHeadings &&
+        !(lvl === 1 && style.editorial.chapterTitleOnSeparatePage)
+      ) {
         const nums = counters.slice(0, lvl).map((n) => formatNumber(n, style.numerals));
         return `<${tag}><span class="pv-hnum">${nums.join(sep)}. </span>${inner}</${tag}>`;
       }
@@ -163,7 +171,12 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
   const paddingInner = `${Math.round(style.page.marginsMm.inner * 1.45)}px`;
   const paddingOuter = `${Math.round(style.page.marginsMm.outer * 1.45)}px`;
 
-  const abbrRows = thesis.enabled ? parseAbbreviations(thesis.abbreviations) : [];
+  const abbrRows = thesis.enabled
+    ? [...parseAbbreviations(thesis.abbreviations)].sort((a, b) =>
+        a.symbol.localeCompare(b.symbol, 'en', { sensitivity: 'base' })
+      )
+    : [];
+
   const hasFrontMatter = Boolean(
     frontMatter.copyrightText?.trim() ||
       frontMatter.dedication?.trim() ||
@@ -179,8 +192,8 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
 
   const hasEnglishBack = Boolean(
     thesis.enabled &&
-      (thesis.englishAbstract?.trim() ||
-        thesis.englishDeclaration?.trim() ||
+      (thesis.englishDeclaration?.trim() ||
+        thesis.englishAbstract?.trim() ||
         thesis.englishTitle?.trim())
   );
 
@@ -261,6 +274,16 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
       font-weight: 700;
       margin: 12px 0 4px;
       color: #1e293b;
+    }
+    .pv-table-note {
+      font-family: "${style.fonts.footnote}", "${style.fonts.body}", serif;
+      font-size: ${style.citations.footnoteFontSizePt}pt;
+      line-height: 1.2;
+      color: #475569;
+      margin: 4px 0 14px;
+    }
+    .pv-scoped .math-display {
+      text-align: ${style.editorial.mathAlignment === 'left' ? 'left' : 'center'};
     }
     ${tableVariantCss}
     .pv-scoped pre {
@@ -355,7 +378,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
                 <div style={{ margin: '6px 0 24px', color: '#334155' }}>{thesis.degree}</div>
               )}
               <div style={{ fontSize: '11pt', color: '#64748b' }}>عنوان:</div>
-              <h1 style={{ fontSize: '18pt', margin: '6px 0 24px' }}>
+              <h1 style={{ fontSize: '16pt', margin: '6px 0 24px' }}>
                 {cover.title || project.name}
               </h1>
               {thesis.supervisor && (
@@ -444,7 +467,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
           )}
           {thesis.enabled && thesis.copyrightRulesText?.trim() && (
             <div style={{ marginBottom: 24 }}>
-              <h3 style={{ textAlign: 'center' }}>حق چاپ، نشر و مالکیت معنوی</h3>
+              <h3 style={{ textAlign: 'center' }}>حق چاپ، نشر و مالکیت معنوی پایان‌نامه</h3>
               <p style={{ textIndent: 0, whiteSpace: 'pre-line' }}>{thesis.copyrightRulesText}</p>
               {signatureUrl && (
                 <div style={{ textAlign: 'end', marginTop: 10 }}>
@@ -480,8 +503,8 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
               </h2>
               <p style={{ textIndent: 0 }}>{frontMatter.abstract}</p>
               {frontMatter.keywords?.trim() && (
-                <p style={{ textIndent: 0 }}>
-                  <strong>{style.language === 'fa' ? 'کلیدواژه‌ها: ' : 'Keywords: '}</strong>
+                <p style={{ textIndent: 0, marginTop: 12 }}>
+                  <strong>{style.language === 'fa' ? 'کلمات کلیدی: ' : 'Keywords: '}</strong>
                   {frontMatter.keywords}
                 </p>
               )}
@@ -490,21 +513,22 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
           {abbrRows.length > 0 && (
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>فهرست علائم و اختصارات</h3>
-              <table dir="ltr" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <table
+                dir="ltr"
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  fontFamily: `"${style.fonts.latinFallback || 'Times New Roman'}", serif`,
+                  fontSize: '13pt',
+                }}
+              >
                 <tbody>
                   {abbrRows.map((r, i) => (
                     <tr key={`${r.symbol}-${i}`}>
-                      <td
-                        style={{
-                          border: '1px solid #cbd5e1',
-                          padding: '4px 8px',
-                          fontWeight: 700,
-                          textAlign: 'left',
-                        }}
-                      >
+                      <td style={{ border: 'none', padding: '3px 8px', textAlign: 'left', width: '25%' }}>
                         {r.symbol}
                       </td>
-                      <td style={{ border: '1px solid #cbd5e1', padding: '4px 8px', textAlign: 'left' }}>
+                      <td style={{ border: 'none', padding: '3px 8px', textAlign: 'left' }}>
                         {r.meaning}
                       </td>
                     </tr>
@@ -515,14 +539,27 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
           )}
           {parsedDoc.includeToc && tocEntries.length > 0 && (
             <div className="pv-toc-box">
-              <h3 style={{ textAlign: 'center', marginBottom: 12 }}>
+              <h3 style={{ textAlign: 'center', marginBottom: 8 }}>
                 {style.language === 'fa' ? 'فهرست مطالب' : 'Table of Contents'}
               </h3>
-              {tocEntries.map((entry, idx) => (
+              {thesis.enabled && style.language === 'fa' && (
                 <div
-                  key={idx}
-                  className={`pv-toc-row pv-toc-l${entry.level}`}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontWeight: 700,
+                    fontSize: '0.9em',
+                    marginBottom: 6,
+                    borderBottom: '1px solid #cbd5e1',
+                    paddingBottom: 4,
+                  }}
                 >
+                  <span>عنوان</span>
+                  <span>صفحه</span>
+                </div>
+              )}
+              {tocEntries.map((entry, idx) => (
+                <div key={idx} className={`pv-toc-row pv-toc-l${entry.level}`}>
                   <span>{entry.text}</span>
                 </div>
               ))}
@@ -582,7 +619,7 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
           style={{
             maxWidth: sheetWidthPx,
             fontFamily: `"${style.fonts.latinFallback || 'Times New Roman'}", serif`,
-            fontSize: '11.5pt',
+            fontSize: '12pt',
             lineHeight: 1.5,
             textAlign: 'justify',
             paddingTop,
@@ -591,22 +628,11 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
             paddingInlineEnd: paddingOuter,
           }}
         >
-          {thesis.englishAbstract?.trim() && (
-            <div style={{ marginBottom: 20 }}>
-              <h3>Abstract</h3>
-              <p>{thesis.englishAbstract}</p>
-              {thesis.englishKeywords?.trim() && (
-                <p>
-                  <strong>Keywords: </strong>
-                  {thesis.englishKeywords}
-                </p>
-              )}
-            </div>
-          )}
+          {/* Exact Alborz Order: 1. Declaration -> 2. Abstract -> 3. English Title Page */}
           {thesis.englishDeclaration?.trim() && (
-            <div style={{ marginBottom: 20 }}>
+            <div style={{ marginBottom: 24 }}>
               <h3 style={{ textAlign: 'center' }}>Declaration</h3>
-              <p>{thesis.englishDeclaration}</p>
+              <p style={{ whiteSpace: 'pre-line' }}>{thesis.englishDeclaration}</p>
               {signatureUrl && (
                 <div style={{ textAlign: 'right', marginTop: 10 }}>
                   <img
@@ -618,31 +644,71 @@ export const BookPreview: React.FC<BookPreviewProps> = ({ project, includeToc, m
               )}
             </div>
           )}
+          {thesis.englishAbstract?.trim() && (
+            <div style={{ marginBottom: 24, borderTop: '1px dashed #cbd5e1', paddingTop: 18 }}>
+              <h3 style={{ fontSize: '14pt', fontWeight: 700 }}>Abstract:</h3>
+              <p style={{ textIndent: '5mm' }}>{thesis.englishAbstract}</p>
+              {thesis.englishKeywords?.trim() && (
+                <p style={{ textIndent: '5mm' }}>
+                  <strong>Keywords: </strong>
+                  {thesis.englishKeywords}
+                </p>
+              )}
+            </div>
+          )}
           {thesis.englishTitle?.trim() && (
             <div
               style={{
                 textAlign: 'center',
-                marginTop: 28,
+                marginTop: 24,
                 borderTop: '1px dashed #cbd5e1',
                 paddingTop: 20,
+                lineHeight: 1.35,
               }}
             >
+              {coverUrl && (
+                <img
+                  src={coverUrl}
+                  alt="University Logo"
+                  style={{ width: 58, height: 58, objectFit: 'contain', marginBottom: 10 }}
+                />
+              )}
               {thesis.englishUniversity && (
                 <div>
                   <strong>{thesis.englishUniversity}</strong>
                 </div>
               )}
-              {thesis.englishFaculty && <div>{thesis.englishFaculty}</div>}
-              {thesis.englishDegree && <div style={{ margin: '6px 0 16px' }}>{thesis.englishDegree}</div>}
-              <h2 style={{ margin: '12px 0 16px' }}>{thesis.englishTitle}</h2>
-              {thesis.englishSupervisor && <div>Supervisor: {thesis.englishSupervisor}</div>}
-              {thesis.englishAdvisor && <div>Advisor: {thesis.englishAdvisor}</div>}
+              {thesis.englishFaculty && (
+                <div>
+                  <strong>{thesis.englishFaculty}</strong>
+                </div>
+              )}
+              {thesis.englishDegree && (
+                <div style={{ margin: '8px 0 16px' }}>
+                  <strong>{thesis.englishDegree}</strong>
+                </div>
+              )}
+              <div style={{ fontSize: '11pt' }}>Title:</div>
+              <h2 style={{ fontSize: '16pt', margin: '8px 0 16px' }}>{thesis.englishTitle}</h2>
+              {thesis.englishSupervisor && (
+                <div>
+                  <strong>Supervisor(s): </strong>
+                  {thesis.englishSupervisor}
+                </div>
+              )}
+              {thesis.englishAdvisor && (
+                <div>
+                  <strong>Consultant(s): </strong>
+                  {thesis.englishAdvisor}
+                </div>
+              )}
               {thesis.englishAuthor && (
-                <div style={{ marginTop: 10 }}>
+                <div style={{ marginTop: 12 }}>
                   <strong>By: {thesis.englishAuthor}</strong>
                 </div>
               )}
-              {thesis.englishYear && <div style={{ marginTop: 8 }}>{thesis.englishYear}</div>}
+              {thesis.englishYear && <div style={{ marginTop: 8 }}>Year: {thesis.englishYear}</div>}
+              {thesis.registerNumber && <div>Register number: {thesis.registerNumber}</div>}
             </div>
           )}
         </div>
