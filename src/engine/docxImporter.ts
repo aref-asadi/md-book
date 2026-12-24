@@ -470,6 +470,8 @@ const FIGURE_CAPTION_PREFIX_RE =
   /^شکل\s*[.\-–:：]?\s*[۰-۹0-9]+(?:[-–−\u2011.٫/\s]+[۰-۹0-9]+)?\s*[:：.\-–−\u2011]?\s*(.+)$/;
 const CHART_CAPTION_PREFIX_RE =
   /^نمودار\s*[.\-–:：]?\s*[۰-۹0-9]+(?:[-–−\u2011.٫/\s]+[۰-۹0-9]+)?\s*[:：.\-–−\u2011]?\s*(.+)$/;
+const PART_DIVIDER_RE =
+  /^[•·.\s]*بخش\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|[۰-۹0-9]+)[•·.\s]*$/;
 
 function emitBodyItems(
   items: RawDocItem[],
@@ -491,7 +493,25 @@ function emitBodyItems(
       continue;
     }
 
-    // Look ahead past any single pagebreak to see if a table immediately follows this caption
+    // Book part divider: `• بخش اول •` followed by short part title -> `:::part`
+    if (
+      !isThesis &&
+      (it.kind === 'heading' || it.kind === 'paragraph') &&
+      PART_DIVIDER_RE.test(plain)
+    ) {
+      const partLabel = plain.replace(/[•·.]/g, '').trim();
+      const nextPlain = plainTexts[i + 1] ?? '';
+      if (
+        (items[i + 1]?.kind === 'heading' || items[i + 1]?.kind === 'paragraph') &&
+        nextPlain.length > 0 &&
+        nextPlain.length <= 90
+      ) {
+        blocks.push(`:::part ${partLabel}\n${nextPlain}\n:::`);
+        i += 1;
+        continue;
+      }
+    }
+
     const nextItem = items[i + 1];
     const nextNonBreak = nextItem?.kind === 'pagebreak' ? items[i + 2] : nextItem;
     if (
@@ -505,7 +525,6 @@ function emitBodyItems(
       continue;
     }
 
-    // Attach `شکل X-Y <title>` or `نمودار X-Y <title>` directly after an image into its alt text
     if (it.kind === 'image' && it.imagePath) {
       const nextPlain = plainTexts[i + 1] ?? '';
       const chartMatch = nextPlain.match(CHART_CAPTION_PREFIX_RE);
@@ -700,7 +719,6 @@ function structureImportedThesis(items: RawDocItem[]): string | null {
       continue;
     }
 
-    // Use clean plain text for front-matter blocks so raw `**` markers never leak into Word
     if (plain) {
       sectionBuffers[fmSection]?.push(plain);
     }
@@ -870,7 +888,7 @@ function structureImportedThesis(items: RawDocItem[]): string | null {
     blocks.push(`:::abstract\n${sectionBuffers.abstract.join('\n\n')}\n:::`);
   }
   if (sectionBuffers.abbreviations.length > 0) {
-    blocks.push(`:::abbreviations\n${sectionBuffers.abbreviations.join('\n')}\n:::`);
+    blocks.push(`:::abbreviations\n${sectionBuffers.abbreviations.join('\n\n')}\n:::`);
   }
 
   blocks.push(...emitBodyItems(items, plainTexts, chapter1Idx, bodyEndIdx, true));
@@ -881,6 +899,85 @@ function structureImportedThesis(items: RawDocItem[]): string | null {
   if (enAbstractLines.length > 0) {
     blocks.push(`:::english-abstract\n${enAbstractLines.join('\n\n')}\n:::`);
   }
+
+  return blocks.join('\n\n') + '\n';
+}
+
+/**
+ * Post-processes imported Word books (especially PubLab / StartupLab editorial books):
+ * - Extracts leading full-page cover image into `cover_image` + `cover_full_image: true`
+ * - Removes stale Word `فهرست مطالب` pages and moves colophon lines (emails, editor, website,
+ *   Telegram handle) into `:::colophon` so they render cleanly at the bottom of the live TOC
+ * - Preserves `:::part` dividers cleanly
+ */
+function structureImportedBook(items: RawDocItem[], fileName: string): string | null {
+  const plainTexts = items.map((it) => stripMdFormatting(it.text));
+  const scanLimit = Math.min(items.length, 45);
+
+  const firstNonBreakIdx = items.findIndex((it) => it.kind !== 'pagebreak');
+  const hasLeadingCoverImage =
+    firstNonBreakIdx !== -1 &&
+    firstNonBreakIdx <= 3 &&
+    items[firstNonBreakIdx].kind === 'image' &&
+    Boolean(items[firstNonBreakIdx].imagePath);
+
+  const oldTocIdx = items.findIndex(
+    (it, idx) =>
+      idx < scanLimit &&
+      (it.kind === 'heading' || it.kind === 'paragraph') &&
+      /^فهرست\s+مطالب\s*[:：]?$/.test(plainTexts[idx])
+  );
+
+  if (!hasLeadingCoverImage && oldTocIdx === -1) return null;
+
+  // Find where actual book body starts (first real H1 after the old TOC or after cover image)
+  let bodyStartIdx = hasLeadingCoverImage ? firstNonBreakIdx + 1 : 0;
+  const colophonLines: string[] = [];
+
+  if (oldTocIdx !== -1) {
+    const startSearch = oldTocIdx + 1;
+    let foundBody = -1;
+    for (let k = startSearch; k < items.length; k++) {
+      const it = items[k];
+      const plain = plainTexts[k];
+      if (it.kind === 'heading' && (it.level ?? 2) === 1 && !/^فهرست\s+مطالب/.test(plain)) {
+        // Real body heading (e.g., پیشگفتار, مقدمه, بخش اول, فصل اول)
+        foundBody = k;
+        break;
+      }
+      if (
+        plain &&
+        /(?:startuplab|پاب‌لب|تهیه،?\s*ویراست|صفحه‌?آرایی|بازنگری|وب‌?سایت|کانال\s+تلگرام|@|www\.)/i.test(
+          plain
+        )
+      ) {
+        colophonLines.push(plain);
+      }
+    }
+    if (foundBody !== -1) {
+      bodyStartIdx = foundBody;
+    }
+  }
+
+  const isPubLab =
+    colophonLines.some((l) => /startuplab|پاب‌لب/i.test(l)) ||
+    plainTexts.slice(0, Math.min(items.length, 200)).some((t) => PART_DIVIDER_RE.test(t));
+
+  const cleanTitle = fileName.replace(/\.docx$/i, '').trim() || 'کتاب';
+  const yamlLines = ['---'];
+  if (isPubLab) yamlLines.push('preset: book-startuplab-editorial');
+  yamlLines.push(`title: ${cleanTitle}`);
+  if (hasLeadingCoverImage && items[firstNonBreakIdx].imagePath) {
+    yamlLines.push(`cover_image: ${items[firstNonBreakIdx].imagePath}`);
+    yamlLines.push('cover_full_image: true');
+  }
+  yamlLines.push('toc: true', '---');
+
+  const blocks: string[] = [yamlLines.join('\n')];
+  if (colophonLines.length > 0) {
+    blocks.push(`:::colophon\n${colophonLines.join('\n')}\n:::`);
+  }
+  blocks.push(...emitBodyItems(items, plainTexts, bodyStartIdx, items.length, false));
 
   return blocks.join('\n\n') + '\n';
 }
@@ -989,8 +1086,11 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
       items.push({ kind: 'pagebreak', text: '' });
     }
 
+    // Only treat same-paragraph text as image alt if it's short (<= 120 chars);
+    // never truncate a full body paragraph anchored to a floating image into a bogus figure caption!
     for (const imgPath of imagePaths) {
-      const alt = text ? stripMdFormatting(text).slice(0, 120) : '';
+      const cleanInline = stripMdFormatting(text);
+      const alt = cleanInline && cleanInline.length <= 120 ? cleanInline : '';
       items.push({ kind: 'image', text: alt, imagePath: imgPath });
       stats.images += 1;
     }
@@ -1009,7 +1109,7 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
       continue;
     }
 
-    if (imagePaths.length > 0 && text.length <= 120) {
+    if (imagePaths.length > 0 && stripMdFormatting(text).length <= 120) {
       if (hasExplicitPageBreak) items.push({ kind: 'pagebreak', text: '' });
       continue;
     }
@@ -1066,10 +1166,13 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
   }
 
   const structuredThesis = structureImportedThesis(items);
+  const structuredBook = structuredThesis ? null : structureImportedBook(items, file.name);
   let finalMarkdown: string;
 
   if (structuredThesis) {
     finalMarkdown = structuredThesis;
+  } else if (structuredBook) {
+    finalMarkdown = structuredBook;
   } else {
     const plainTexts = items.map((it) => stripMdFormatting(it.text));
     finalMarkdown = emitBodyItems(items, plainTexts, 0, items.length, false).join('\n\n') + '\n';

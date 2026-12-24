@@ -179,16 +179,16 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
   const bodyHalfPt = Math.round(style.body.fontSizePt * 2);
   const capHalfPt = Math.round(style.captionFontSizePt * 2);
 
-  // 1. Ensure Normal style has <w:bidi w:val="1"/> in RTL documents
+  // 1. Ensure Normal style has <w:bidi/> in RTL documents
   if (isRtl) {
     out = out.replace(
       /(<w:style\b[^>]*w:styleId="Normal"[^>]*>)([\s\S]*?)(<\/w:style>)/,
       (full, open: string, inner: string, close: string) => {
         if (inner.includes('<w:bidi')) return full;
         if (inner.includes('<w:pPr>')) {
-          return `${open}${inner.replace('<w:pPr>', '<w:pPr><w:bidi w:val="1"/>')}${close}`;
+          return `${open}${inner.replace('<w:pPr>', '<w:pPr><w:bidi/>')}${close}`;
         }
-        return `${open}${inner}<w:pPr><w:bidi w:val="1"/></w:pPr>${close}`;
+        return `${open}${inner}<w:pPr><w:bidi/></w:pPr>${close}`;
       }
     );
   }
@@ -216,7 +216,7 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     `<w:basedOn w:val="Normal"/>` +
     `<w:next w:val="Normal"/>` +
     `<w:pPr>` +
-    (isRtl ? '<w:bidi w:val="1"/>' : '') +
+    (isRtl ? '<w:bidi/>' : '') +
     `<w:jc w:val="center"/>` +
     `</w:pPr>` +
     `<w:rPr>` +
@@ -229,7 +229,7 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     `</w:style>`;
   out = upsertStyleDef(out, 'Caption', captionStyleXml);
 
-  // 4. Upsert RTL TOC1/TOC2/TOC3 and TableofFigures styles
+  // 4. Upsert strict RTL TOC1/TOC2/TOC3 and TableofFigures styles using <w:bidi/> + <w:jc w:val="right"/>
   if (isRtl) {
     const tocStyleDefs = [
       { id: 'TOC1', name: 'toc 1', indent: 0, font: headingFont, size: Math.min(28, bodyHalfPt), bold: true },
@@ -246,10 +246,10 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
         `<w:next w:val="Normal"/>` +
         `<w:pPr>` +
         `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${contentWidthTwips}"/></w:tabs>` +
-        `<w:bidi w:val="1"/>` +
+        `<w:bidi/>` +
         `<w:spacing w:after="60" w:line="276" w:lineRule="auto"/>` +
         (def.indent > 0 ? `<w:ind w:right="${def.indent}"/>` : '') +
-        `<w:jc w:val="start"/>` +
+        `<w:jc w:val="right"/>` +
         `</w:pPr>` +
         `<w:rPr>` +
         `<w:rFonts w:ascii="${def.font}" w:hAnsi="${def.font}" w:eastAsia="${def.font}" w:cs="${def.font}"/>` +
