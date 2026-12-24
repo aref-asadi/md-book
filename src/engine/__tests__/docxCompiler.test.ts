@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML without eating Chapter 1 or LOF when upgrading self-closing TOC \\c fields', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with strict RTL TableofFigures, black headings, uniform SEQ caption sizing, and Declaration->Abstract->Title order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -79,7 +79,6 @@ describe('DOCX compiler OpenXML output', () => {
     const footnotesXml = await zip.file('word/footnotes.xml')?.async('string');
 
     expect(docXml).toBeTruthy();
-    // Critical regression check: Chapter 1, Intro, LOT, and LOF must ALL survive self-closing TOC \c upgrade!
     expect(docXml).toContain('فهرست جداول');
     expect(docXml).toContain('فهرست شکل‌ها');
     expect(docXml).toContain('فصل اول');
@@ -90,45 +89,83 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toContain('جدول ۱-۱');
     expect(docXml).toContain('نتایج آزمایشگاهی');
     expect(docXml).toContain('نتایج بر اساس آزمون استاندارد است');
-    // SEQ field inner run gets uniform 12pt (24 half-pt) bold black RTL styling
     expect(docXml).toMatch(/<w:fldSimple[^>]*w:instr="SEQ جدول[^"]*"[^>]*><w:r><w:rPr>[\s\S]*?<w:sz w:val="24"\/>/);
-    // All headings explicitly black (#000000)
     expect(docXml).toContain('<w:color w:val="000000"/>');
-    // LOT & LOF use TableofFigures style + upgraded complex fldChar TOC fields
     expect(docXml).toContain('<w:pStyle w:val="TableofFigures"/>');
     expect(docXml).toContain('TOC \\h \\z \\c &quot;جدول&quot;');
     expect(docXml).toContain('TOC \\h \\z \\c &quot;شکل&quot;');
     expect(docXml).toContain('w:fldCharType="begin" w:dirty="true"');
-    // Standalone math paragraphs explicitly set <w:bidi w:val="0"/> and left alignment
     expect(docXml).toContain('<w:bidi w:val="0"/><w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="left"/>');
-    // Protected underscore math rendered as OMML <m:f>
     expect(docXml).toContain('<m:f>');
     expect(docXml).not.toContain('MDBOOKMATH');
-    // Short English line stays LTR with Latin digits
     expect(docXml).toContain('July 2026');
     expect(docXml).not.toContain('۲۰۲۶ July');
-    // Persian OMML fraction gets <m:nor/> and <w:rtl/>
     expect(docXml).toContain('<m:rPr><m:nor/></m:rPr><w:rPr><w:rtl/></w:rPr>');
-    // RTL TOC, TableofFigures, and Caption styles injected/upserted into styles.xml
+    // Strict RTL TOC and TableofFigures styles (<w:bidi/> + <w:jc w:val="right"/>)
     expect(stylesXml).toContain('w:styleId="TOC1"');
     expect(stylesXml).toContain('w:styleId="TableofFigures"');
     expect(stylesXml).toContain('w:styleId="Caption"');
-    expect(stylesXml).toContain('<w:bidi w:val="1"/>');
+    expect(stylesXml).toContain('<w:bidi/>');
+    expect(stylesXml).toContain('<w:jc w:val="right"/>');
     expect(stylesXml).toContain('w:leader="dot"');
-    // Auto LOC omitted when 0 charts exist
     expect(docXml).not.toContain('فهرست نمودارها');
-    // English back-matter order: Declaration before Abstract, Consultant(s) used
     expect(docXml!.indexOf('Declaration')).toBeGreaterThan(-1);
     expect(docXml!.indexOf('Abstract:')).toBeGreaterThan(docXml!.indexOf('Declaration'));
     expect(docXml).toContain('Consultant(s):');
-    // Ensure no visible Unicode isolate markers leak into Word
     expect(docXml).not.toContain('\u2066');
     expect(docXml).not.toContain('\u2069');
-
     expect(settingsXml).toContain('<w:mirrorMargins/>');
-
-    expect(footnotesXml).toBeTruthy();
     expect(footnotesXml).toContain('پاراگراف اول پانوشت آزمایشی');
     expect(footnotesXml).toContain('پاراگراف دوم پانوشت آزمایشی');
+  });
+
+  it('compiles PubLab editorial books with intact LTR emails/@handles/AT&T and omits bogus empty captions on untitled tables', async () => {
+    const publabPreset = getPresetById('book-startuplab-editorial');
+    const project: BookProject = {
+      id: 'test-publab',
+      name: 'پارادوکس رفاه',
+      updatedAt: '2026-12-24T00:00:00Z',
+      activePresetId: publabPreset.id,
+      style: structuredClone(publabPreset.config),
+      cover: {
+        enabled: true,
+        title: 'پارادوکس رفاه',
+        author: 'کلیتون کریستنسن',
+        year: '۱۴۰۵',
+      },
+      bibtex: '',
+      markdown: [
+        '---',
+        'preset: book-startuplab-editorial',
+        'title: پارادوکس رفاه',
+        'toc: true',
+        '---',
+        '',
+        ':::colophon',
+        'تهیه، ویراست و صفحه‌آرایی: عارف اسدی (aref@startuplab.site)',
+        'کانال تلگرام: @startuplabinternational',
+        ':::',
+        '',
+        '# فصل اول: مقدمه‌ای بر پارادوکس رفاه',
+        '',
+        'برای مثال شرکت AT&T فرصت تلفن همراه را از دست داد.',
+        '',
+        '| کشور | درآمد |',
+        '|---|---|',
+        '| بوروندی | ۳۱۵ دلار |',
+      ].join('\n'),
+    };
+
+    const blob = await compileProjectToDocx(project, [], { includeToc: true });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const docXml = await zip.file('word/document.xml')?.async('string');
+
+    expect(docXml).toBeTruthy();
+    // Emails, @handles, and AT&T kept intact in single LTR runs
+    expect(docXml).toContain('>aref@startuplab.site<');
+    expect(docXml).toContain('>@startuplabinternational<');
+    expect(docXml).toContain('>AT&amp;T<');
+    // Untitled book table must NOT get an empty `SEQ جدول` caption
+    expect(docXml).not.toContain('SEQ جدول');
   });
 });
