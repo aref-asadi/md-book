@@ -73,48 +73,45 @@ function mimeFromExt(fileName: string): string {
   return 'image/jpeg';
 }
 
-/**
- * Recursively converts an OpenXML OMML math node (`<m:oMath>` or child) into LaTeX.
- */
 function ommlNodeToLatex(el: Element): string {
   const ln = el.localName || el.nodeName.split(':').pop();
 
   if (ln === 't') {
-    return el.textContent || '';
+    return (el.textContent || '').replace(/[\r\n]+/g, ' ');
   }
 
   if (ln === 'f') {
     const numEl = firstChildByLocalName(el, 'num');
     const denEl = firstChildByLocalName(el, 'den');
-    const num = numEl ? ommlChildrenToLatex(numEl) : '';
-    const den = denEl ? ommlChildrenToLatex(denEl) : '';
+    const num = numEl ? ommlChildrenToLatex(numEl).trim() : '';
+    const den = denEl ? ommlChildrenToLatex(denEl).trim() : '';
     return `\\frac{${num}}{${den}}`;
   }
 
   if (ln === 'sSup') {
     const eEl = firstChildByLocalName(el, 'e');
     const supEl = firstChildByLocalName(el, 'sup');
-    return `{${eEl ? ommlChildrenToLatex(eEl) : ''}}^{${supEl ? ommlChildrenToLatex(supEl) : ''}}`;
+    return `{${eEl ? ommlChildrenToLatex(eEl).trim() : ''}}^{${supEl ? ommlChildrenToLatex(supEl).trim() : ''}}`;
   }
 
   if (ln === 'sSub') {
     const eEl = firstChildByLocalName(el, 'e');
     const subEl = firstChildByLocalName(el, 'sub');
-    return `{${eEl ? ommlChildrenToLatex(eEl) : ''}}_{${subEl ? ommlChildrenToLatex(subEl) : ''}}`;
+    return `{${eEl ? ommlChildrenToLatex(eEl).trim() : ''}}_{${subEl ? ommlChildrenToLatex(subEl).trim() : ''}}`;
   }
 
   if (ln === 'sSubSup') {
     const eEl = firstChildByLocalName(el, 'e');
     const subEl = firstChildByLocalName(el, 'sub');
     const supEl = firstChildByLocalName(el, 'sup');
-    return `{${eEl ? ommlChildrenToLatex(eEl) : ''}}_{${subEl ? ommlChildrenToLatex(subEl) : ''}}^{${supEl ? ommlChildrenToLatex(supEl) : ''}}`;
+    return `{${eEl ? ommlChildrenToLatex(eEl).trim() : ''}}_{${subEl ? ommlChildrenToLatex(subEl).trim() : ''}}^{${supEl ? ommlChildrenToLatex(supEl).trim() : ''}}`;
   }
 
   if (ln === 'rad') {
     const eEl = firstChildByLocalName(el, 'e');
     const degEl = firstChildByLocalName(el, 'deg');
     const deg = degEl ? ommlChildrenToLatex(degEl).trim() : '';
-    const inner = eEl ? ommlChildrenToLatex(eEl) : '';
+    const inner = eEl ? ommlChildrenToLatex(eEl).trim() : '';
     return deg ? `\\sqrt[${deg}]{${inner}}` : `\\sqrt{${inner}}`;
   }
 
@@ -123,7 +120,7 @@ function ommlNodeToLatex(el: Element): string {
     const begChr = dPr ? getAttr(firstChildByLocalName(dPr, 'begChr'), 'val') ?? '(' : '(';
     const endChr = dPr ? getAttr(firstChildByLocalName(dPr, 'endChr'), 'val') ?? ')' : ')';
     const eEls = directChildrenByLocalName(el, 'e');
-    return `${begChr}${eEls.map(ommlChildrenToLatex).join(', ')}${endChr}`;
+    return `${begChr}${eEls.map((e) => ommlChildrenToLatex(e).trim()).join(', ')}${endChr}`;
   }
 
   return ommlChildrenToLatex(el);
@@ -224,9 +221,8 @@ function extractInlineTextFromParagraph(
         continue;
       }
 
-      // Word OMML Math (`<m:oMathPara>` or `<m:oMath>`)
       if (ln === 'oMathPara' || ln === 'oMath') {
-        const latex = ommlChildrenToLatex(el).trim();
+        const latex = ommlChildrenToLatex(el).replace(/\s+/g, ' ').trim();
         if (latex) {
           mathCountInPara += 1;
           stats.equations += 1;
@@ -280,7 +276,6 @@ function extractInlineTextFromParagraph(
       if (!runText) continue;
       nonMathTextLen += runText.trim().length;
 
-      // Preserve leading and trailing spaces intact so adjacent Word runs never glue together
       const leadingMatch = runText.match(/^\s*/);
       const trailingMatch = runText.match(/\s*$/);
       const leading = leadingMatch ? leadingMatch[0] : '';
@@ -301,15 +296,17 @@ function extractInlineTextFromParagraph(
 
   walkNode(p);
 
-  // Merge adjacent identical emphasis markers (e.g. `**foo****bar**` -> `**foobar**`) without eating spaces
   const joined = parts
     .join('')
     .replace(/\*\*\*\*/g, '')
-    .replace(/(?<!\*)\*\*(?!\*)/g, (m) => m)
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 
-  const isStandaloneMath = mathCountInPara === 1 && nonMathTextLen === 0 && joined.startsWith('$') && joined.endsWith('$');
+  const isStandaloneMath =
+    mathCountInPara === 1 &&
+    nonMathTextLen === 0 &&
+    joined.startsWith('$') &&
+    joined.endsWith('$');
 
   return { text: joined, imagePaths, hasExplicitPageBreak, isStandaloneMath };
 }
@@ -391,12 +388,6 @@ function convertTableToMarkdown(
   return lines.join('\n');
 }
 
-/**
- * Client-side `.docx` to Markdown importer (zero external dependencies).
- * Converts headings, bold/italic runs (preserving inter-run spaces), lists, blockquotes,
- * GFM tables, embedded images (`word/media/*`), OMML math (`<m:oMath>`), explicit page breaks,
- * and multi-paragraph footnotes into clean Markdown.
- */
 export async function importDocxToMarkdown(file: File): Promise<DocxImportResult> {
   const buffer = await file.arrayBuffer();
   const zip = await JSZip.loadAsync(buffer);
@@ -416,11 +407,11 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
   const relToMediaTarget = parseDocumentRels(relsXml, parser);
   const usedFootnoteIds = new Set<string>();
 
-  // Extract all referenced embedded images from `word/media/*`
   const extractedImages: ExtractedDocxImage[] = [];
   const imageRelToAssetPath = new Map<string, string>();
   const targetToAssetPath = new Map<string, string>();
-  const prefixSlug = file.name.replace(/\.docx$/i, '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'doc';
+  const prefixSlug =
+    file.name.replace(/\.docx$/i, '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'doc';
 
   for (const [relId, target] of relToMediaTarget.entries()) {
     const zipPath = target.startsWith('word/') ? target : `word/${target}`;
@@ -497,39 +488,45 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
         stats
       );
 
-    if (hasPageBreakBefore && blocks.length > 0 && blocks[blocks.length - 1] !== '<!-- pagebreak -->') {
+    if (
+      hasPageBreakBefore &&
+      blocks.length > 0 &&
+      blocks[blocks.length - 1] !== '<!-- pagebreak -->'
+    ) {
       blocks.push('<!-- pagebreak -->');
     }
 
-    // Emit extracted images first if paragraph contains drawings
+    // Emit extracted images: leave alt empty (`![](path)`) when no explicit caption text is on the paragraph
     for (const imgPath of imagePaths) {
-      const alt = text ? text.replace(/[*_`]/g, '').slice(0, 80) : imgPath.split('/').pop() || 'تصویر';
+      const alt = text ? text.replace(/[*_`]/g, '').trim().slice(0, 120) : '';
       blocks.push(`![${alt}](${imgPath})`);
       stats.images += 1;
     }
 
     if (!text) {
-      if (hasExplicitPageBreak && blocks.length > 0 && blocks[blocks.length - 1] !== '<!-- pagebreak -->') {
+      if (
+        hasExplicitPageBreak &&
+        blocks.length > 0 &&
+        blocks[blocks.length - 1] !== '<!-- pagebreak -->'
+      ) {
         blocks.push('<!-- pagebreak -->');
       }
       continue;
     }
 
-    // If paragraph was solely an image + caption already used as alt, still keep text if long
-    if (imagePaths.length > 0 && text.length <= 80) {
+    if (imagePaths.length > 0 && text.length <= 120) {
       if (hasExplicitPageBreak) blocks.push('<!-- pagebreak -->');
       continue;
     }
 
-    // Standalone display math block
+    // Emit single-line `$$...$$` so markdown-it never splits or parses underscores inside equations
     if (isStandaloneMath) {
-      blocks.push(`$$\n${text.slice(1, -1).trim()}\n$$`);
+      blocks.push(`$$${text.slice(1, -1).trim()}$$`);
       stats.paragraphs += 1;
       if (hasExplicitPageBreak) blocks.push('<!-- pagebreak -->');
       continue;
     }
 
-    // Determine heading level (styles map, direct HeadingN, Title, or outlineLvl)
     let headingLevel: number | undefined = headingStyleMap.get(styleId);
     if (!headingLevel) {
       const directMatch = styleId.match(/^heading([1-6])$/);
