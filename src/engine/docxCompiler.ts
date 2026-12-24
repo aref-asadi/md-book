@@ -214,8 +214,9 @@ function createBidiTextRuns(
     return [createTextRun(text, style, opts)];
   }
 
+  // Keep emails (`aref@startuplab.site`), `@handles`, URLs, and `&` acronyms (`AT&T`, `R&D`) intact as LTR runs
   const segments = text.split(
-    /([A-Za-z][A-Za-z0-9._:/+-]*(?:\s+[A-Za-z0-9._:/+-]+)*)/g
+    /(@?[A-Za-z][A-Za-z0-9._:/+@&-]*(?:\s+[A-Za-z0-9._:/+@&-]+)*)/g
   );
   const runs: TextRun[] = [];
   const latinSizePt =
@@ -225,7 +226,7 @@ function createBidiTextRuns(
 
   for (const seg of segments) {
     if (!seg) continue;
-    const isLatinSegment = /^[A-Za-z]/.test(seg);
+    const isLatinSegment = /^@?[A-Za-z]/.test(seg);
     if (isLatinSegment) {
       runs.push(
         createTextRun(seg, style, {
@@ -451,7 +452,7 @@ function buildListTitleAndColumnHeader(
 
   const colHeaderPara = new Paragraph({
     bidirectional: true,
-    alignment: AlignmentType.START,
+    alignment: AlignmentType.RIGHT,
     spacing: { before: ptToTwips(4), after: ptToTwips(10) },
     tabStops: [
       {
@@ -1154,8 +1155,6 @@ export async function compileProjectToDocx(
       const inlineText = inlineToken?.content?.trim() ?? '';
       const inlineChildren = inlineToken?.children ?? [];
 
-      // Any standalone equation paragraph (whether `$$...$$` or single-equation `$...$`)
-      // gets uniform LTR direction, zero indent, and consistent preset math alignment
       const mathEntry = mathMap.get(inlineText);
       if (mathEntry) {
         currentChunk.push(
@@ -1435,10 +1434,13 @@ export async function compileProjectToDocx(
     }
 
     if (token.type === 'table_open') {
-      tableCount += 1;
-      chapterTableCount += 1;
       const captionMeta = pendingTableCaptionMeta;
       pendingTableCaptionMeta = undefined;
+      const shouldEmitTableCaption = Boolean(thesis.enabled || captionMeta?.title?.trim());
+      if (shouldEmitTableCaption) {
+        tableCount += 1;
+        chapterTableCount += 1;
+      }
 
       const rawRows: Array<{ isHeader: boolean; cells: MdToken[] }> = [];
       let scanInHeader = false;
@@ -1562,26 +1564,6 @@ export async function compileProjectToDocx(
         });
       });
 
-      const tableCaption = new Paragraph({
-        style: 'Caption',
-        bidirectional: isRtl,
-        alignment: AlignmentType.CENTER,
-        keepNext: style.editorial.tableCaptionPosition === 'above',
-        spacing: {
-          before: thesis.enabled ? ptToTwips(24) : ptToTwips(12),
-          after: ptToTwips(6),
-        },
-        children: buildSeqCaptionChildren(
-          'table',
-          style,
-          chapterCount,
-          style.editorial.chapterPrefixedCaptions && chapterCount > 0
-            ? chapterTableCount
-            : tableCount,
-          captionMeta?.title
-        ),
-      });
-
       const tableBorders =
         tableStyleVariant === 'academic'
           ? {
@@ -1610,11 +1592,35 @@ export async function compileProjectToDocx(
         rows,
       });
 
-      if (style.editorial.tableCaptionPosition === 'above') {
-        currentChunk.push(tableCaption, docxTable);
+      if (shouldEmitTableCaption) {
+        const tableCaption = new Paragraph({
+          style: 'Caption',
+          bidirectional: isRtl,
+          alignment: AlignmentType.CENTER,
+          keepNext: style.editorial.tableCaptionPosition === 'above',
+          spacing: {
+            before: thesis.enabled ? ptToTwips(24) : ptToTwips(12),
+            after: ptToTwips(6),
+          },
+          children: buildSeqCaptionChildren(
+            'table',
+            style,
+            chapterCount,
+            style.editorial.chapterPrefixedCaptions && chapterCount > 0
+              ? chapterTableCount
+              : tableCount,
+            captionMeta?.title
+          ),
+        });
+        if (style.editorial.tableCaptionPosition === 'above') {
+          currentChunk.push(tableCaption, docxTable);
+        } else {
+          currentChunk.push(docxTable, tableCaption);
+        }
       } else {
-        currentChunk.push(docxTable, tableCaption);
+        currentChunk.push(docxTable);
       }
+
       const nextIsTableNote =
         tokens[i + 1]?.type === 'html_block' &&
         /MDBOOK_TNOTE_\d+/.test(tokens[i + 1].content);
@@ -2517,6 +2523,7 @@ export async function compileProjectToDocx(
         new Paragraph({
           style: 'TableofFigures',
           bidirectional: isRtl,
+          alignment: isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
           children: [new SimpleField(`TOC \\h \\z \\c "${seqTableId}"`)],
         }),
       ]);
@@ -2533,6 +2540,7 @@ export async function compileProjectToDocx(
         new Paragraph({
           style: 'TableofFigures',
           bidirectional: isRtl,
+          alignment: isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
           children: [new SimpleField(`TOC \\h \\z \\c "${seqFigureId}"`)],
         }),
       ]);
@@ -2549,6 +2557,7 @@ export async function compileProjectToDocx(
         new Paragraph({
           style: 'TableofFigures',
           bidirectional: isRtl,
+          alignment: isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
           children: [new SimpleField(`TOC \\h \\z \\c "${seqChartId}"`)],
         }),
       ]);
