@@ -70,34 +70,122 @@ function fixPersianOmmlRuns(documentXml: string): string {
 }
 
 /**
- * Injects RTL `<w:bidi/>` TOC1, TOC2, TOC3, and TableofFigures styles into `word/styles.xml`
- * with proper right-aligned dotted tab leaders and Persian fonts so Word's native TOC/LOT/LOF
- * render cleanly right-to-left (Alborz Appendices 8-11).
+ * Styles the inner `<w:r>` inside `<w:fldSimple w:instr="SEQ ...">` so the SEQ number
+ * matches the exact caption font, size, bold weight, black color, and RTL direction
+ * of the surrounding caption prefix (`جدول ۴-۱`).
  */
-function injectRtlTocStyles(stylesXml: string, style: BookStyleConfig): string {
-  if (style.direction !== 'rtl') return stylesXml;
+function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string {
+  const capFont = xmlEscape(style.fonts.caption);
+  const capHalfPt = Math.round(style.captionFontSizePt * 2);
+  const isRtl = style.direction === 'rtl';
+  const rPrXml =
+    `<w:rPr>` +
+    `<w:rFonts w:ascii="${capFont}" w:hAnsi="${capFont}" w:eastAsia="${capFont}" w:cs="${capFont}"/>` +
+    `<w:b/><w:bCs/>` +
+    `<w:color w:val="000000"/>` +
+    `<w:sz w:val="${capHalfPt}"/><w:szCs w:val="${capHalfPt}"/>` +
+    (isRtl ? '<w:rtl/>' : '') +
+    `</w:rPr>`;
+
+  return documentXml.replace(
+    /(<w:fldSimple\b[^>]*w:instr="SEQ [^"]*"[^>]*>)([\s\S]*?)(<\/w:fldSimple>)/g,
+    (_full, openTag: string, inner: string, closeTag: string) => {
+      const styledInner = inner.replace(/<w:r>([\s\S]*?)<\/w:r>/g, (rFull, rInner: string) => {
+        if (rInner.includes('<w:rPr>')) return rFull;
+        return `<w:r>${rPrXml}${rInner}</w:r>`;
+      });
+      return `${openTag}${styledInner}${closeTag}`;
+    }
+  );
+}
+
+/**
+ * Upserts (replaces if present, appends if missing) a paragraph style definition in `word/styles.xml`.
+ */
+function upsertStyleDef(stylesXml: string, styleId: string, styleXml: string): string {
+  const existingRegex = new RegExp(
+    `<w:style\\b[^>]*w:styleId="${styleId}"[^>]*>[\\s\\S]*?<\\/w:style>`,
+    'g'
+  );
+  if (existingRegex.test(stylesXml)) {
+    return stylesXml.replace(existingRegex, styleXml);
+  }
+  if (stylesXml.includes('</w:styles>')) {
+    return stylesXml.replace('</w:styles>', `${styleXml}</w:styles>`);
+  }
+  return stylesXml;
+}
+
+/**
+ * Injects/updates:
+ * 1. RTL `<w:bidi/>` TOC1, TOC2, TOC3, and TableofFigures styles with right-aligned dotted
+ *    tab leaders so Word renders TOC, List of Tables, List of Figures, and List of Charts RTL.
+ * 2. Proper `Caption` style with exact caption font/size/bold/black/RTL so F9 field updates
+ *    keep both chapter number and SEQ number identical in size.
+ * 3. Black color (`#000000`) on `Heading1`..`Heading4` when no custom colorHex is configured.
+ */
+function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
+  let out = stylesXml;
+  const isRtl = style.direction === 'rtl';
   const contentWidthTwips = Math.round(
     Math.max(60, style.page.widthMm - style.page.marginsMm.inner - style.page.marginsMm.outer) *
       56.6929133858
   );
+
   const bodyFont = xmlEscape(style.fonts.body);
   const headingFont = xmlEscape(style.fonts.heading);
+  const capFont = xmlEscape(style.fonts.caption);
   const bodyHalfPt = Math.round(style.body.fontSizePt * 2);
+  const capHalfPt = Math.round(style.captionFontSizePt * 2);
 
-  const tocStyleDefs = [
-    { id: 'TOC1', name: 'toc 1', indent: 0, font: headingFont, size: Math.min(28, bodyHalfPt), bold: true },
-    { id: 'TOC2', name: 'toc 2', indent: 240, font: bodyFont, size: bodyHalfPt, bold: false },
-    { id: 'TOC3', name: 'toc 3', indent: 480, font: bodyFont, size: Math.max(22, bodyHalfPt - 2), bold: false },
-    { id: 'TableofFigures', name: 'table of figures', indent: 0, font: bodyFont, size: bodyHalfPt, bold: false },
-  ];
+  // 1. Force Heading1..Heading4 default colors to black (unless preset explicitly specifies colorHex)
+  (['h1', 'h2', 'h3', 'h4'] as const).forEach((key, idx) => {
+    const hId = `Heading${idx + 1}`;
+    const targetColor = (style.headings[key].colorHex || '000000').replace(/^#/, '');
+    const hRegex = new RegExp(
+      `(<w:style\\b[^>]*w:styleId="${hId}"[^>]*>[\\s\\S]*?<\\/w:style>)`,
+      'g'
+    );
+    out = out.replace(hRegex, (block) => {
+      if (/<w:color\b[^>]*\/>/.test(block)) {
+        return block.replace(/<w:color\b[^>]*\/>/g, `<w:color w:val="${targetColor}"/>`);
+      }
+      return block.replace('</w:rPr>', `<w:color w:val="${targetColor}"/></w:rPr>`);
+    });
+  });
 
-  let out = stylesXml;
-  const toAppend: string[] = [];
+  // 2. Upsert Caption style so SEQ fields inherit exact caption size/bold/black/RTL
+  const captionStyleXml =
+    `<w:style w:type="paragraph" w:styleId="Caption">` +
+    `<w:name w:val="caption"/>` +
+    `<w:basedOn w:val="Normal"/>` +
+    `<w:next w:val="Normal"/>` +
+    `<w:pPr>` +
+    (isRtl ? '<w:bidi/>' : '') +
+    `<w:jc w:val="center"/>` +
+    `</w:pPr>` +
+    `<w:rPr>` +
+    `<w:rFonts w:ascii="${capFont}" w:hAnsi="${capFont}" w:eastAsia="${capFont}" w:cs="${capFont}"/>` +
+    `<w:b/><w:bCs/>` +
+    `<w:color w:val="000000"/>` +
+    `<w:sz w:val="${capHalfPt}"/><w:szCs w:val="${capHalfPt}"/>` +
+    (isRtl ? '<w:rtl/>' : '') +
+    `</w:rPr>` +
+    `</w:style>`;
+  out = upsertStyleDef(out, 'Caption', captionStyleXml);
 
-  for (const def of tocStyleDefs) {
-    if (out.includes(`w:styleId="${def.id}"`)) continue;
-    toAppend.push(
-      `<w:style w:type="paragraph" w:styleId="${def.id}">` +
+  // 3. Upsert RTL TOC1/TOC2/TOC3 and TableofFigures styles
+  if (isRtl) {
+    const tocStyleDefs = [
+      { id: 'TOC1', name: 'toc 1', indent: 0, font: headingFont, size: Math.min(28, bodyHalfPt), bold: true },
+      { id: 'TOC2', name: 'toc 2', indent: 240, font: bodyFont, size: bodyHalfPt, bold: false },
+      { id: 'TOC3', name: 'toc 3', indent: 480, font: bodyFont, size: Math.max(22, bodyHalfPt - 2), bold: false },
+      { id: 'TableofFigures', name: 'table of figures', indent: 0, font: bodyFont, size: bodyHalfPt, bold: false },
+    ];
+
+    for (const def of tocStyleDefs) {
+      const xml =
+        `<w:style w:type="paragraph" w:styleId="${def.id}">` +
         `<w:name w:val="${def.name}"/>` +
         `<w:basedOn w:val="Normal"/>` +
         `<w:next w:val="Normal"/>` +
@@ -105,22 +193,20 @@ function injectRtlTocStyles(stylesXml: string, style: BookStyleConfig): string {
         `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${contentWidthTwips}"/></w:tabs>` +
         `<w:bidi/>` +
         `<w:spacing w:after="60" w:line="276" w:lineRule="auto"/>` +
-        (def.indent > 0 ? `<w:ind w:start="${def.indent}"/>` : '') +
-        `<w:jc w:val="start"/>` +
+        (def.indent > 0 ? `<w:ind w:right="${def.indent}"/>` : '') +
         `</w:pPr>` +
         `<w:rPr>` +
-        `<w:rFonts w:ascii="${def.font}" w:hAnsi="${def.font}" w:cs="${def.font}"/>` +
+        `<w:rFonts w:ascii="${def.font}" w:hAnsi="${def.font}" w:eastAsia="${def.font}" w:cs="${def.font}"/>` +
         (def.bold ? '<w:b/><w:bCs/>' : '') +
+        `<w:color w:val="000000"/>` +
         `<w:sz w:val="${def.size}"/><w:szCs w:val="${def.size}"/>` +
         `<w:rtl/>` +
         `</w:rPr>` +
-        `</w:style>`
-    );
+        `</w:style>`;
+      out = upsertStyleDef(out, def.id, xml);
+    }
   }
 
-  if (toAppend.length > 0 && out.includes('</w:styles>')) {
-    out = out.replace('</w:styles>', `${toAppend.join('')}</w:styles>`);
-  }
   return out;
 }
 
@@ -169,20 +255,24 @@ export async function postProcessDocxBlob(
     zip.file('word/settings.xml', settingsXml);
   }
 
-  // 2. Fix Persian text inside OMML math runs (`<m:r>`)
+  // 2. Fix Persian text inside OMML math runs (`<m:r>`) & style SEQ field runs
   const docFile = zip.file('word/document.xml');
   if (docFile) {
-    const docXml = await docFile.async('string');
+    let docXml = await docFile.async('string');
     if (docXml.includes('<m:r>')) {
-      zip.file('word/document.xml', fixPersianOmmlRuns(docXml));
+      docXml = fixPersianOmmlRuns(docXml);
     }
+    if (docXml.includes('w:instr="SEQ ')) {
+      docXml = styleSeqFieldRuns(docXml, style);
+    }
+    zip.file('word/document.xml', docXml);
   }
 
-  // 3. Inject RTL TOC & TableofFigures styles into word/styles.xml
+  // 3. Inject/update RTL TOC, TableofFigures, Caption, and black Heading styles
   const stylesFile = zip.file('word/styles.xml');
   if (stylesFile && !referenceTemplate?.buffer) {
     const stylesXml = await stylesFile.async('string');
-    zip.file('word/styles.xml', injectRtlTocStyles(stylesXml, style));
+    zip.file('word/styles.xml', enhanceStylesXml(stylesXml, style));
   }
 
   // 4. Apply Reference .docx theme & styles if user uploaded a reference template
