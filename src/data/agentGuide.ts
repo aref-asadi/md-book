@@ -4,7 +4,7 @@ export function buildAgentPromptForPreset(presetId: string, presetName: string):
   if (isThesis) {
     return `# دستورالعمل تولید Markdown استاندارد برای md-book (${presetName})
 
-خروجی را دقیقاً در قالب یک فایل Markdown یکپارچه و استاندارد تولید کن:
+خروجی را دقیقاً در قالب یک فایل Markdown یکپارچه و منطبق بر دستورالعمل دی ۱۴۰۲ دانشگاه علوم پزشکی البرز تولید کن:
 
 ## ۱. متادیتای جلد و پایان‌نامه (YAML Frontmatter در ابتدای فایل)
 \`\`\`yaml
@@ -14,48 +14,56 @@ title: عنوان کامل پایان‌نامه
 author: نام و نام خانوادگی نگارنده
 year: بهمن ۱۴۰۵
 university: دانشگاه علوم پزشکی البرز
-faculty: دانشکده ...
-degree: پایان‌نامه جهت اخذ دکتری عمومی ...
+faculty: دانشکده داروسازی
+degree: پایان‌نامه برای دریافت درجه دکتری عمومی داروسازی
 supervisor: دکتر ...
 advisor: دکتر ...
 register_number: ۷۷۶۴
-bismillah: true
-# bismillah: assets/bismillah.png   # (اختیاری: مسیر تصویر خطاطی در تب تصاویر)
-# logo: assets/logo.png             # (اختیاری: لوگوی دانشگاه)
-# signature: assets/signature.png   # (اختیاری: امضای دانشجو)
+bismillah: true                  # یا مسیر تصویر خطاطی assets/bismillah.png
+# logo: assets/logo.png          # آرم دانشگاه (سایز ۲×۲ سم)
+# signature: assets/signature.png
+# blank_pages: false             # true = درج صفحه سفید A4 بعد از جلد و قبل از پشت جلد
+declaration: default             # یا متن سفارشی در بلوک :::declaration
+copyright: default               # یا متن سفارشی در بلوک :::copyright
+en_declaration: default          # یا متن سفارشی در بلوک :::english-declaration
 toc: true
-lot: auto
-lof: auto
+lot: auto                        # فهرست جداول (auto = فقط در صورت وجود جدول)
+lof: auto                        # فهرست شکل‌ها
+loc: auto                        # فهرست نمودارها
 en_title: Full English Title of the Thesis
 en_university: Alborz University of Medical Sciences
-en_faculty: Faculty of ...
-en_degree: Thesis Submitted for the Degree of ...
+en_faculty: Faculty of Pharmacy
+en_degree: A thesis submitted as partial fulfillment of the requirements for Pharm.D. Degree
 en_supervisor: Dr. ...
+en_consultant: Dr. ...
 en_author: Author Name
-en_year: 2026
+en_year: February 2026
 ---
 \`\`\`
 
 ## ۲. صفحات مقدماتی (بلافاصله پس از Frontmatter)
-از بلوک‌های زیر به ترتیب استفاده کن (هر کدام که لازم نبود را حذف کن):
-- \`:::declaration\` ... \`:::\` (اظهارنامه دانشجو)
-- \`:::copyright\` ... \`:::\` (حق چاپ، نشر و مالکیت معنوی)
-- \`:::dedication\` ... \`:::\` (تقدیم‌نامه)
-- \`:::acknowledgements\` ... \`:::\` (سپاسگزاری)
-- \`:::abstract\` ... \`:::\` (چکیده فارسی؛ خط آخر می‌تواند \`کلیدواژه‌ها: ...\` باشد)
-- \`:::abbreviations\` ... \`:::\` (هر سطر: \`MIC | Minimum Inhibitory Concentration\`)
+- \`:::dedication\` ... \`:::\` (تقدیم‌نامه — اختیاری)
+- \`:::acknowledgements\` ... \`:::\` (سپاسگزاری — اختیاری)
+- \`:::abstract\` ... \`:::\` (چکیده فارسی ۲۵۰ تا ۳۰۰ کلمه؛ خط آخر \`کلمات کلیدی: واژه ۱؛ واژه ۲؛ واژه ۳\`)
+- \`:::abbreviations\` ... \`:::\` (هر سطر: \`MIC | Minimum Inhibitory Concentration\` — خودکار A–Z مرتب و با TNR 14 بدون کادر چاپ می‌شود)
+*(اگر متن اختصاصی برای اظهارنامه یا حق چاپ دارید، \`:::declaration\` و \`:::copyright\` بنویسید؛ در غیر این صورت با \`default\` در Frontmatter متن مصوب دانشگاه خودکار درج می‌شود.)*
 
-## ۳. متن اصلی، جدول، شکل، پاورقی و ارجاع متقابل
-- فصل‌ها با \`# فصل اول: عنوان فصل\` و زیربخش‌ها با \`##\` و \`###\`.
-- عنوان جدول بالای جدول با شناسه: \`جدول: عنوان جدول {#tbl:id}\` و ارجاع در متن با \`[@tbl:id]\`.
-- شکل با شناسه: \`![عنوان شکل {#fig:id}](assets/fig1.png)\` و ارجاع در متن با \`[@fig:id]\`.
-- پاورقی (حتی چندپاراگرافی): در متن \`[^1]\` و در انتهای فایل \`[^1]: متن پاورقی\` (پاراگراف‌های بعدی با ۴ فاصله تورفتگی).
-- شکست صفحه دستی: \`<!-- pagebreak -->\`.
+## ۳. متن اصلی، جدول، شکل، نمودار، فرمول و پاورقی
+- فصل‌ها با \`# فصل اول: عنوان فصل\` (خودکار در صفحه فرد مستقل با حاشیه ۱۰ سم و B Titr 18/22 قرار می‌گیرد).
+- تیترهای داخل فصل: \`##\` (B Titr 16)، \`###\` (B Titr 14)، \`####\` (B Titr 12).
+- عنوان جدول بالای جدول: \`جدول: عنوان جدول {#tbl:id}\` و ارجاع در متن با \`[@tbl:id]\`.
+- پانویس اختصاصی جدول (درست زیر جدول): \`پانویس جدول: توضیح یا اختصارات جدول\`.
+- شکل: \`![عنوان شکل {#fig:id}](assets/fig1.png)\` و ارجاع با \`[@fig:id]\`.
+- نمودار (فهرست مجزا): \`![نمودار: عنوان نمودار {#cht:id}](assets/chart1.png)\` و ارجاع با \`[@cht:id]\`.
+- فرمول ریاضی/شیمیایی: \`$$ ... $$\` (خودکار از سمت چپ صفحه شروع می‌شود).
+- پاورقی معادل انگلیسی/توضیحی: در متن \`[^1]\` و در انتهای فایل \`[^1]: متن پاورقی\`.
 
-## ۴. بخش انگلیسی انتهای پایان‌نامه و منابع
-- چکیده انگلیسی: \`:::english-abstract\` ... \`:::\` (خط آخر \`Keywords: ...\`)
-- اظهارنامه انگلیسی: \`:::english-declaration\` ... \`:::\`
-- استناد درون‌متنی: \`[@key]\` و منابع را به فرمت JSON در انتهای فایل داخل بلوک زیر قرار بده:
+## ۴. بخش‌های پس از منابع و بخش انگلیسی انتهایی
+- \`:::appendix\` ... \`:::\` (پیوست‌ها — اختیاری)
+- \`:::knowledge-translation\` ... \`:::\` (ترجمان دانش — اختیاری)
+- \`:::defense-minutes\` ... \`:::\` (صورت‌جلسه دفاع — اختیاری)
+- \`:::english-abstract\` ... \`:::\` (چکیده انگلیسی ساختارمند؛ خط آخر \`Keywords: ...\` — خودکار پس از Declaration و پیش از صفحه عنوان انگلیسی چاپ می‌شود)
+- استناد درون‌متنی: \`[@key]\` و منابع (سبک Vancouver) به فرمت JSON در انتهای فایل:
 \`\`\`references
 [
   {

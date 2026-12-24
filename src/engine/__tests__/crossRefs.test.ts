@@ -33,27 +33,32 @@ describe('crossRefs & multi-paragraph footnotes engine', () => {
     expect(fn2?.paragraphs).toEqual(['پانوشت تک‌خطی دوم.']);
   });
 
-  it('resolves table captions and [@tbl:...] / [@fig:...] cross-references with chapter prefixing', () => {
+  it('resolves table captions, table footnotes, figures, and charts with chapter prefixing', () => {
     const thesisStyle = getPresetById('academic-alborz-thesis').config;
     const md = [
       '# فصل اول: مقدمه',
       '',
-      'مطابق [@tbl:mech] و همچنین [@fig:curve] نتایج زیر به دست آمد.',
+      'مطابق [@tbl:mech]، [@fig:curve] و [@cht:bar] نتایج زیر به دست آمد.',
       '',
       'جدول: مقایسه مکانیسم‌ها {#tbl:mech}',
       '| روش | کارایی |',
       '|---|---|',
       '| الف | بالا |',
+      'پانویس جدول: داده‌ها بر اساس ۳ تکرار محاسبه شده‌اند.',
       '',
       '![نمودار رشد {#fig:curve}](assets/curve.png)',
+      '',
+      '![نمودار: توزیع نمونه‌ها {#cht:bar}](assets/bar.png)',
     ].join('\n');
 
     const res = resolveTableCaptionsAndCrossRefs(md, thesisStyle);
     expect(res.tableCaptionsById.size).toBe(1);
-    const captionMeta = Array.from(res.tableCaptionsById.values())[0];
-    expect(captionMeta.title).toBe('مقایسه مکانیسم‌ها');
-    expect(res.markdown).toContain('مطابق جدول ۱-۱ و همچنین شکل ۱-۱ نتایج زیر به دست آمد.');
+    expect(res.tableNotesById.size).toBe(1);
+    expect(Array.from(res.tableNotesById.values())[0]).toBe(
+      'داده‌ها بر اساس ۳ تکرار محاسبه شده‌اند.'
+    );
+    expect(res.markdown).toContain('مطابق جدول ۱-۱، شکل ۱-۱ و نمودار ۱-۱ نتایج زیر به دست آمد.');
     expect(res.markdown).toContain('![نمودار رشد](assets/curve.png)');
-    expect(res.markdown).not.toContain('{#fig:curve}');
+    expect(res.markdown).toContain('![نمودار: توزیع نمونه‌ها](assets/bar.png)');
   });
 });
