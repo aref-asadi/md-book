@@ -15,32 +15,38 @@ author: نام و نام خانوادگی
 publisher: نام ناشر (برای کتاب)
 year: ۱۴۰۵
 toc: true
-lot: auto                        # auto = فقط در صورت وجود جدول درج می‌شود
-lof: auto                        # auto = فقط در صورت وجود شکل درج می‌شود
+lot: auto                        # فهرست جداول (auto = فقط در صورت وجود جدول)
+lof: auto                        # فهرست شکل‌ها
+loc: auto                        # فهرست نمودارها
 
 # اختصاصی کتاب:
 # cover_image: assets/cover.jpg
 # cover_full_image: true
 
-# اختصاصی پایان‌نامه (دانشگاه علوم پزشکی البرز):
+# اختصاصی پایان‌نامه (دانشگاه علوم پزشکی البرز — دی ۱۴۰۲):
 university: دانشگاه علوم پزشکی البرز
 faculty: دانشکده داروسازی
-degree: پایان‌نامه جهت اخذ دکتری عمومی داروسازی
+degree: پایان‌نامه برای دریافت درجه دکتری عمومی داروسازی
 supervisor: دکتر ...
 advisor: دکتر ...
 register_number: ۷۷۶۴
 bismillah: true                  # یا مسیر تصویر assets/bismillah.png
-# logo: assets/logo.png
+# logo: assets/logo.png          # آرم دانشگاه (سایز ۲×۲ سم)
 # signature: assets/signature.png
+# blank_pages: true              # درج صفحه سفید A4 بعد از جلد و قبل از پشت جلد
+declaration: default             # درج خودکار متن رسمی پیوست ۵ دانشگاه
+copyright: default               # درج خودکار متن رسمی پیوست ۶ دانشگاه
+en_declaration: default          # درج خودکار متن رسمی پیوست ۱۳ دانشگاه
 
-# بخش انگلیسی انتهای پایان‌نامه (اختیاری):
+# بخش انگلیسی انتهای پایان‌نامه (ترتیب خودکار: Declaration -> Abstract -> Title Page):
 en_title: Full English Title
 en_university: Alborz University of Medical Sciences
 en_faculty: Faculty of Pharmacy
-en_degree: Thesis Submitted for the Degree of Pharm.D.
+en_degree: A thesis submitted as partial fulfillment of the requirements for Pharm.D. Degree
 en_supervisor: Dr. ...
+en_consultant: Dr. ...
 en_author: Author Name
-en_year: 2026
+en_year: February 2026
 ---
 ```
 
@@ -52,15 +58,18 @@ en_year: 2026
 
 | بلوک | کاربرد |
 |---|---|
-| `:::declaration` … `:::` | اظهارنامه دانشجو (امضا خودکار از `signature` درج می‌شود) |
-| `:::copyright` … `:::` | صفحه حق چاپ و مالکیت معنوی (پایان‌نامه) یا شناسنامه کتاب |
+| `:::declaration` … `:::` | اظهارنامه دانشجو (در صورت خالی گذاشتن یا `declaration: default` متن مصوب پیوست ۵ البرز درج می‌شود) |
+| `:::copyright` … `:::` | حق چاپ و مالکیت معنوی (پایان‌نامه؛ با `copyright: default` متن مصوب پیوست ۶) یا شناسنامه کتاب |
 | `:::dedication` … `:::` | تقدیم‌نامه |
 | `:::acknowledgements` … `:::` | سپاسگزاری |
-| `:::abstract` … `:::` | چکیده فارسی (خط آخر می‌تواند `کلیدواژه‌ها: ...` باشد) |
-| `:::abbreviations` … `:::` | جدول اختصارات (هر سطر به فرمت `MIC \| Minimum Inhibitory Concentration`) |
+| `:::abstract` … `:::` | چکیده فارسی (خط آخر می‌تواند `کلمات کلیدی: ...` باشد) |
+| `:::abbreviations` … `:::` | فهرست علائم و اختصارات (`MIC \| Minimum Inhibitory Concentration` — خودکار A–Z مرتب و با TNR 14 بدون کادر چاپ می‌شود) |
 | `:::colophon` … `:::` | شناسنامه تیم تهیه/ویراست در انتهای فهرست مطالب |
-| `:::english-abstract` … `:::` | چکیده انگلیسی انتهای پایان‌نامه (خط آخر `Keywords: ...`) |
-| `:::english-declaration` … `:::` | اظهارنامه انگلیسی انتهای پایان‌نامه |
+| `:::appendix` … `:::` | پیوست‌ها (پس از فهرست منابع) |
+| `:::knowledge-translation` … `:::` | ترجمان دانش (پس از پیوست‌ها) |
+| `:::defense-minutes` … `:::` | صورت‌جلسه دفاع از پایان‌نامه |
+| `:::english-declaration` … `:::` | اظهارنامه انگلیسی (با `en_declaration: default` متن مصوب پیوست ۱۳) |
+| `:::english-abstract` … `:::` | چکیده انگلیسی (خط آخر `Keywords: ...` — تورفتگی ۰.۵ سم، TNR 14/12) |
 
 ---
 
@@ -74,17 +83,19 @@ en_year: 2026
 
 ---
 
-## ۴. جدول، شکل، ارجاع متقابل، پانوشت و منابع
+## ۴. جدول، پانویس جدول، شکل، نمودار، ارجاع متقابل، پانوشت و منابع
 
-* **جدول + عنوان + شناسه:**
+* **جدول + عنوان + پانویس مستقل جدول:**
   ```markdown
   جدول: مقایسه نتایج {#tbl:res1}
   | ستون ۱ | ستون ۲ |
   |---|---|
   | مقدار ۱ | مقدار ۲ |
+  پانویس جدول: مقادیر بر حسب میانگین ± انحراف معیار گزارش شده‌اند.
   ```
-* **شکل + شناسه:** `![نمودار رشد {#fig:curve}](assets/curve.png)`
-* **ارجاع متقابل در متن:** `[@tbl:res1]` و `[@fig:curve]`
+* **شکل + شناسه:** `![تصویر میکروسکوپی {#fig:micro}](assets/micro.png)`
+* **نمودار + شناسه (فهرست مجزا):** `![نمودار: درصد تفکیک پایان‌نامه‌ها {#cht:dist}](assets/dist.png)`
+* **ارجاع متقابل در متن:** `[@tbl:res1]`، `[@fig:micro]` و `[@cht:dist]`
 * **پانوشت چندپاراگرافی:** در متن `[^1]` و در انتهای فایل:
   ```markdown
   [^1]: پاراگراف اول پانوشت.

@@ -107,9 +107,27 @@ export async function saveCustomPreset(preset: TypographyPreset): Promise<void> 
   await db.put('custom_presets', preset);
 }
 
+const PRESET_RENAME_MIGRATIONS: Record<string, { name: string; localizedName: string }> = {
+  'book-startuplab-editorial': {
+    name: 'PubLab',
+    localizedName: 'پاب‌لب',
+  },
+  'academic-alborz-thesis': {
+    name: 'Alborz Medical Thesis',
+    localizedName: 'پایان‌نامه (دانشگاه علوم پزشکی البرز)',
+  },
+};
+
 export async function listCustomPresets(): Promise<TypographyPreset[]> {
   const db = await getDB();
-  return db.getAll('custom_presets');
+  const presets = await db.getAll('custom_presets');
+  return presets.map((p) => {
+    const renamed = PRESET_RENAME_MIGRATIONS[p.id];
+    if (renamed && (p.localizedName !== renamed.localizedName || p.name !== renamed.name)) {
+      return { ...p, ...renamed };
+    }
+    return p;
+  });
 }
 
 export async function deleteCustomPreset(id: string): Promise<void> {
