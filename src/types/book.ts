@@ -11,11 +11,9 @@ export type CitationStyle =
   | 'vancouver'
   | 'persian-academic'
   | 'persian-book';
+
 export type PageNumberFormat = 'decimal' | 'lowerRoman' | 'upperRoman' | 'persianAlpha' | 'none';
 
-/**
- * Custom font uploaded by the user and persisted in IndexedDB.
- */
 export interface FontAsset {
   id: string;
   family: string;
@@ -25,19 +23,19 @@ export interface FontAsset {
   fileName: string;
   sizeBytes: number;
   uploadedAt: string;
-  /** Stored as ArrayBuffer in IndexedDB (omitted when serializing lightweight metadata). */
+  /** Binary font data stored in IndexedDB */
   buffer?: ArrayBuffer;
 }
 
 export interface FontRoleMapping {
   body: string;
   heading: string;
-  /** Secondary font for embedded Latin runs inside RTL documents */
+  /** Optional Latin fallback font for English words/terms inside RTL Persian text (e.g., Times New Roman) */
   latinFallback?: string;
   monospace: string;
   footnote: string;
   caption: string;
-  /** If true, embed uploaded .ttf/.otf fonts as OpenXML .odttf */
+  /** When true, uploaded TTF/OTF fonts are embedded into the output .docx */
   embedUploadedTrueType: boolean;
 }
 
@@ -47,12 +45,12 @@ export interface PageGeometry {
   widthMm: number;
   /** Height in millimeters */
   heightMm: number;
-  /** Mirror inner/outer margins for double-sided print binding */
+  /** Enable mirror margins for two-sided book binding */
   mirrorMargins: boolean;
   marginsMm: {
     top: number;
     bottom: number;
-    /** Spine / binding margin when mirrorMargins is true; otherwise start side */
+    /** Binding / gutter side margin */
     inner: number;
     outer: number;
     headerDistance: number;
@@ -60,13 +58,15 @@ export interface PageGeometry {
   };
 }
 
-export interface ParagraphStyleSpec {
+export interface ParagraphTypography {
   fontSizePt: number;
+  /** Multiplier, e.g. 1.5 for 1.5x line spacing */
   lineSpacing: number;
   spaceBeforePt: number;
   spaceAfterPt: number;
+  /** First-line indent in millimeters (standard for books) */
   firstLineIndentMm: number;
-  /** Suppress first-line indent on the paragraph immediately following a heading */
+  /** Suppress first-line indent on the first paragraph immediately after a heading */
   noIndentAfterHeading: boolean;
   alignment: Alignment;
   widowControl: boolean;
@@ -86,7 +86,7 @@ export interface HeadingLevelSpec {
 }
 
 export interface EditorialRules {
-  /** Automatically number headings (e.g., 1., 1.1., 1.1.1.) — standard in academic mode */
+  /** Hierarchical heading numbering (e.g. 1, 1.1, 1.1.1) for academic mode */
   autoNumberHeadings: boolean;
   /** Insert page break before every H1 chapter */
   chapterStartsOnNewPage: boolean;
@@ -94,31 +94,37 @@ export interface EditorialRules {
   chapterStartsOnOddPage: boolean;
   /** Place H1 chapter opener on its own dedicated centered page (Alborz Thesis Appendix 19) */
   chapterTitleOnSeparatePage?: boolean;
-  /** Number tables/figures per chapter (e.g. جدول ۱-۱، شکل ۴-۱) instead of flat sequence */
+  /** Number tables/figures/charts per chapter (e.g. جدول ۱-۱، شکل ۴-۱) instead of flat sequence */
   chapterPrefixedCaptions?: boolean;
+  /** Alignment for display math blocks (`left` per Alborz §1-10, `center` default) */
+  mathAlignment?: 'left' | 'center';
   /** Suppress header/footer on cover and chapter-opening pages */
   differentFirstPage: boolean;
   /** Use alternating even/odd running headers (book title vs. chapter title) */
   evenAndOddHeaders: boolean;
-  /** Placement of captions */
+  /** Caption placement for tables & figures */
   tableCaptionPosition: 'above' | 'below';
   figureCaptionPosition: 'above' | 'below';
-  /** Repeat table header row across page breaks */
+  /** Repeat header row when a table spans multiple pages */
   repeatTableHeaderRow: boolean;
-  /** Persian orthography & typographic cleanup */
+  /** Persian typography/orthography normalization */
   persianOrthography: {
     enabled: boolean;
+    /** Normalize Arabic ي/ك to Persian ی/ک */
     normalizeYeKaf: boolean;
+    /** Remove spaces before punctuation & ensure space after */
     fixPunctuationSpacing: boolean;
+    /** Convert straight quotes "..." to Persian guillemets «...» */
     convertQuotesToGuillemets: boolean;
+    /** Collapse multiple spaces */
     collapseDoubleSpaces: boolean;
   };
 }
 
 export interface HeaderFooterConfig {
   showRunningHeader: boolean;
-  evenHeaderText: 'bookTitle' | 'chapterTitle' | 'author' | 'custom' | 'none';
-  oddHeaderText: 'chapterTitle' | 'bookTitle' | 'author' | 'custom' | 'none';
+  evenHeaderText: 'bookTitle' | 'author' | 'chapterTitle' | 'custom' | 'none';
+  oddHeaderText: 'bookTitle' | 'author' | 'chapterTitle' | 'custom' | 'none';
   customHeaderText?: string;
   showPageNumbers: boolean;
   pageNumberPosition: 'footerCenter' | 'footerOuter' | 'headerOuter';
@@ -129,6 +135,7 @@ export interface HeaderFooterConfig {
 export interface CitationConfig {
   style: CitationStyle;
   bibliographyHeading: string;
+  /** Hanging indent for bibliography entries in mm */
   hangingIndentMm: number;
   footnoteFontSizePt: number;
   footnoteLineSpacing: number;
@@ -140,7 +147,7 @@ export interface BookStyleConfig {
   numerals: NumeralSystem;
   page: PageGeometry;
   fonts: FontRoleMapping;
-  body: ParagraphStyleSpec;
+  body: ParagraphTypography;
   headings: {
     h1: HeadingLevelSpec;
     h2: HeadingLevelSpec;
@@ -169,27 +176,27 @@ export interface TypographyPreset {
 
 export interface CoverConfig {
   enabled: boolean;
-  /** If true and coverImagePath is set, render only the full-bleed cover image with no overlay text (StartupLab book style) */
+  /** If true and coverImagePath is set, render only the full-bleed cover image with no overlay text */
   fullImageOnly?: boolean;
   title: string;
   subtitle?: string;
   author: string;
   publisher?: string;
   year?: string;
-  /** Virtual path in IndexedDB media store (e.g., "assets/cover.jpg") */
+  /** Virtual asset path in IndexedDB media store (e.g. "assets/cover.png") */
   coverImagePath?: string;
 }
 
 export interface FrontMatterConfig {
-  /** Colophon / copyright page (صفحه شناسنامه) */
+  /** Copyright / imprint page text */
   copyrightText?: string;
-  /** Dedication page (تقدیم‌نامه) */
+  /** Dedication page text */
   dedication?: string;
-  /** Abstract (چکیده) — commonly used in academic theses & papers */
+  /** Abstract (for theses / academic papers) */
   abstract?: string;
   /** Keywords (کلیدواژه‌ها) */
   keywords?: string;
-  /** Translation/editing team colophon shown at the bottom of the TOC page (StartupLab book style) */
+  /** Translation/editing team colophon shown at the bottom of the TOC page */
   tocColophon?: string;
 }
 
@@ -199,6 +206,8 @@ export interface FrontMatterConfig {
 export interface ThesisConfig {
   enabled: boolean;
   includeBismillah?: boolean;
+  /** Optional blank A4 page after cover and before back cover (§2-2, §2-25) */
+  includeBlankPages?: boolean;
   /** Optional calligraphy image path in IndexedDB media store for Bismillah page */
   bismillahImagePath?: string;
   /** Optional student signature image path in IndexedDB media store for Declaration & Copyright pages */
@@ -216,10 +225,15 @@ export interface ThesisConfig {
   abbreviations?: string;
   includeListOfTables?: boolean;
   includeListOfFigures?: boolean;
-  /** English back-matter pages */
+  includeListOfCharts?: boolean;
+  /** Post-bibliography Persian sections (§2-19, §2-20, §2-21) */
+  appendixMarkdown?: string;
+  knowledgeTranslationMarkdown?: string;
+  defenseMinutesText?: string;
+  /** English back-matter pages (Appendices 13, 14, 15) */
+  englishDeclaration?: string;
   englishAbstract?: string;
   englishKeywords?: string;
-  englishDeclaration?: string;
   englishTitle?: string;
   englishUniversity?: string;
   englishFaculty?: string;
