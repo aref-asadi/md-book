@@ -6,6 +6,8 @@ export interface ParsedMarkdownDocument {
   thesis: ThesisConfig;
   /** Whether TOC should be included (from frontmatter `toc: true|false`, default true) */
   includeToc: boolean;
+  /** Optional override for starting chapters on odd pages (`odd_page_chapters: true|false`) */
+  oddPageChapters?: boolean;
   /** `auto` = include only when tables exist; `always` = always; `never` = never */
   lotMode: 'auto' | 'always' | 'never';
   /** `auto` = include only when figures exist; `always` = always; `never` = never */
@@ -112,11 +114,6 @@ export function parseExtendedFrontmatter(markdown: string): {
 
 /**
  * Markdown-First / Agent-First unified document parser.
- * Extracts YAML frontmatter, structural page blocks (`:::declaration`, `:::copyright`,
- * `:::dedication`, `:::acknowledgements`, `:::abstract`, `:::abbreviations`, `:::colophon`,
- * `:::appendix`, `:::knowledge-translation`, `:::defense-minutes`,
- * `:::english-declaration`, `:::english-abstract`), and optional ```` ```references ````
- * directly from the Markdown text.
  */
 export function parseMarkdownDocument(
   project: BookProject,
@@ -141,7 +138,7 @@ export function parseMarkdownDocument(
     }
   );
 
-  // 2. Extract structural front-matter & back-matter blocks (allowing empty body for default official texts)
+  // 2. Extract structural front-matter & back-matter blocks
   const structuralBlocks = new Map<string, string>();
   const structuralRegex =
     /^:::(declaration|copyright|dedication|acknowledgements|abstract|abbreviations|colophon|appendix|knowledge-translation|defense-minutes|english-abstract|english-declaration)[ \t]*\r?\n([\s\S]*?)^:::[ \t]*$/gm;
@@ -225,7 +222,6 @@ export function parseMarkdownDocument(
     meta.en_university ?? meta.english_university ?? project.thesis?.englishUniversity;
   const enFaculty = meta.en_faculty ?? meta.english_faculty ?? project.thesis?.englishFaculty;
 
-  // Auto-populate official Alborz Appendix 5 / 6 / 13 texts when block is present with empty body or frontmatter is `default`
   let declarationText = structuralBlocks.get('declaration');
   if (
     (structuralBlocks.has('declaration') && !declarationText) ||
@@ -321,6 +317,7 @@ export function parseMarkdownDocument(
   };
 
   const includeToc = parseBool(meta.toc) ?? defaultIncludeToc;
+  const oddPageChapters = parseBool(meta.odd_page_chapters);
   const lotMode =
     parseBoolOrAuto(meta.lot) ?? (thesis.enabled && thesis.includeListOfTables ? 'auto' : 'never');
   const lofMode =
@@ -333,6 +330,7 @@ export function parseMarkdownDocument(
     frontMatter,
     thesis,
     includeToc,
+    oddPageChapters,
     lotMode,
     lofMode,
     locMode,

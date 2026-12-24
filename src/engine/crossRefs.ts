@@ -88,6 +88,8 @@ export function extractMultiParagraphFootnotes(markdown: string): {
 export interface TableCaptionMeta {
   title: string;
   labelId?: string;
+  ltr?: boolean;
+  compact?: boolean;
 }
 
 export interface CrossRefResult {
@@ -98,7 +100,7 @@ export interface CrossRefResult {
 
 /**
  * Parses:
- * - Table captions (`Table: ... {#tbl:id}` or `جدول: ... {#tbl:id}`)
+ * - Table captions (`Table: ... {#tbl:id ltr compact}` or `جدول: ... {#tbl:id ltr compact}`)
  * - Table footnotes right below a table (`پانویس جدول: ...` or `Table note: ...`)
  * - Figure IDs (`![عنوان شکل {#fig:id}](path)`)
  * - Chart IDs & prefixes (`![نمودار: عنوان {#cht:id}](path)` or `![عنوان {#chart:id}](path)`)
@@ -184,18 +186,37 @@ export function resolveTableCaptionsAndCrossRefs(
       }
     }
 
-    // Detect explicit Table caption line: `Table: ... {#tbl:id}` or `جدول: ... {#tbl:id}`
+    // Detect explicit Table caption line: `Table: ... {#tbl:id ltr compact}` or `جدول: ... {#tbl:id}`
     const tblCapMatch = line.match(/^(?:Table|جدول)\s*[:：]\s*(.+)$/i);
     if (tblCapMatch) {
       let rawTitle = tblCapMatch[1].trim();
       let labelId: string | undefined;
-      const idMatch = rawTitle.match(/\{#(tbl:[a-zA-Z0-9_:-]+)\}\s*$/);
-      if (idMatch) {
-        labelId = idMatch[1];
-        rawTitle = rawTitle.slice(0, idMatch.index).trim();
+      let ltr = false;
+      let compact = false;
+
+      const attrBlockMatch = rawTitle.match(/\{([^}]+)\}\s*$/);
+      if (attrBlockMatch) {
+        const attrs = attrBlockMatch[1].trim().split(/\s+/);
+        let recognized = false;
+        for (const attr of attrs) {
+          if (/^#(tbl:[a-zA-Z0-9_:-]+)$/.test(attr)) {
+            labelId = attr.slice(1);
+            recognized = true;
+          } else if (attr.toLowerCase() === 'ltr') {
+            ltr = true;
+            recognized = true;
+          } else if (attr.toLowerCase() === 'compact') {
+            compact = true;
+            recognized = true;
+          }
+        }
+        if (recognized) {
+          rawTitle = rawTitle.slice(0, attrBlockMatch.index).trim();
+        }
       }
+
       const tokenId = `MDBOOK_TCAP_${++captionSeq}`;
-      tableCaptionsById.set(tokenId, { title: rawTitle, labelId });
+      tableCaptionsById.set(tokenId, { title: rawTitle, labelId, ltr, compact });
 
       let prevIdx = outLines.length - 1;
       while (prevIdx >= 0 && outLines[prevIdx].trim() === '') prevIdx -= 1;
@@ -266,7 +287,6 @@ export function resolveTableCaptionsAndCrossRefs(
           const prefix = style.language === 'fa' ? 'نمودار' : 'Chart';
           refLabelMap.set(chartId, `${prefix} ${numStr}`);
         }
-        // Normalize prefix so docxCompiler & BookPreview reliably recognize it as a Chart
         if (!/^(?:نمودار|Chart)\s*[:：]/i.test(alt)) {
           alt = `${style.language === 'fa' ? 'نمودار' : 'Chart'}: ${alt}`;
         }

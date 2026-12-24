@@ -234,8 +234,18 @@ export const App: React.FC = () => {
 
   const handleImportDocx = async (file: File) => {
     try {
-      setStatusMsg('در حال تبدیل متن فایل Word به Markdown...');
-      const { markdown, stats } = await importDocxToMarkdown(file);
+      setStatusMsg('در حال تبدیل متن، تصاویر و فرمول‌های Word به Markdown...');
+      const { markdown, images, stats } = await importDocxToMarkdown(file);
+
+      // Persist all extracted Word images into IndexedDB Media Vault
+      for (const img of images) {
+        const imgFile = new File([img.buffer], img.fileName, { type: img.mimeType });
+        await uploadMediaFile(imgFile, img.path);
+      }
+      if (images.length > 0) {
+        setMediaAssets(await listMediaAssets());
+      }
+
       const cleanName = file.name.replace(/\.docx$/i, '');
       setProject((p) => ({
         ...p,
@@ -243,7 +253,7 @@ export const App: React.FC = () => {
         markdown: `---\npreset: ${p.activePresetId}\ntitle: ${cleanName}\ntoc: true\n---\n\n${markdown}`,
       }));
       setStatusMsg(
-        `فایل «${file.name}» وارد شد (${stats.headings} تیتر، ${stats.paragraphs} پاراگراف، ${stats.tables} جدول، ${stats.footnotes} پانوشت).`
+        `«${file.name}» وارد شد (${stats.headings} تیتر، ${stats.tables} جدول، ${stats.images} تصویر، ${stats.equations} فرمول، ${stats.footnotes} پانوشت).`
       );
     } catch (err) {
       console.error(err);
