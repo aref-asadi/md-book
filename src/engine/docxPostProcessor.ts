@@ -2,10 +2,6 @@ import JSZip from 'jszip';
 import type { BookStyleConfig, FontAsset } from '../types/book';
 import type { ReferenceTemplateAsset } from '../storage/db';
 
-/**
- * Generates an uppercase registry-format GUID `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`
- * and its 16-byte reversed-order XOR key per ISO/IEC 29500-2 (ODTTF obfuscation).
- */
 function generateFontGuid(): { guidBraced: string; guidHexNoDashes: string; keyBytes: Uint8Array } {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -18,7 +14,6 @@ function generateFontGuid(): { guidBraced: string; guidHexNoDashes: string; keyB
 
   const guidBraced = `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}`;
 
-  // OpenXML ODTTF XOR key reverses the 16 GUID bytes
   const keyBytes = new Uint8Array(16);
   for (let i = 0; i < 16; i++) {
     keyBytes[i] = bytes[15 - i];
@@ -27,9 +22,6 @@ function generateFontGuid(): { guidBraced: string; guidHexNoDashes: string; keyB
   return { guidBraced, guidHexNoDashes: hex, keyBytes };
 }
 
-/**
- * Obfuscates the first 32 bytes of a TrueType/OpenType font buffer into OpenXML `.odttf`.
- */
 function obfuscateFontToOdttf(rawBuffer: ArrayBuffer, keyBytes: Uint8Array): Uint8Array {
   const out = new Uint8Array(rawBuffer.slice(0));
   const limit = Math.min(32, out.length);
@@ -47,7 +39,9 @@ function xmlEscape(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function pickEmbedSlot(font: FontAsset): 'w:embedRegular' | 'w:embedBold' | 'w:embedItalic' | 'w:embedBoldItalic' {
+function pickEmbedSlot(
+  font: FontAsset
+): 'w:embedRegular' | 'w:embedBold' | 'w:embedItalic' | 'w:embedBoldItalic' {
   const isBold = font.weight >= 600;
   const isItalic = font.style === 'italic';
   if (isBold && isItalic) return 'w:embedBoldItalic';
@@ -63,12 +57,26 @@ export interface PostProcessOptions {
 }
 
 /**
+ * Ensures any OMML math run (`<m:r>`) containing Persian/Arabic characters gets
+ * `<m:rPr><m:nor/></m:rPr><w:rPr><w:rtl/></w:rPr>` so Microsoft Word renders
+ * multi-word Persian text inside fractions/equations in proper RTL non-italic order.
+ */
+function fixPersianOmmlRuns(documentXml: string): string {
+  return documentXml.replace(/<m:r>([\s\S]*?)<\/m:r>/g, (full, inner: string) => {
+    if (!/[\u0600-\u06FF]/.test(inner)) return full;
+    if (inner.includes('<m:rPr>')) return full;
+    return `<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:rtl/></w:rPr>${inner}</m:r>`;
+  });
+}
+
+/**
  * Post-processes the compiled `.docx` ZIP archive to add OpenXML features
  * that docx.js does not emit natively:
  * 1. `<w:mirrorMargins/>` in `word/settings.xml` for print book binding.
  * 2. Real TrueType/OpenType font embedding (`word/fonts/*.odttf`, `word/fontTable.xml`,
  *    `word/_rels/fontTable.xml.rels`, `[Content_Types].xml`, and `<w:embedTrueTypeFonts/>`).
- * 3. Optional Reference `.docx` theme/style inheritance (`word/theme/theme1.xml`, `word/styles.xml`).
+ * 3. Proper RTL + `<m:nor/>` marking for Persian text inside OMML math equations.
+ * 4. Optional Reference `.docx` theme/style inheritance (`word/theme/theme1.xml`, `word/styles.xml`).
  */
 export async function postProcessDocxBlob(
   docxBlob: Blob,
@@ -115,7 +123,16 @@ export async function postProcessDocxBlob(
     zip.file('word/settings.xml', settingsXml);
   }
 
-  // 2. Apply Reference .docx theme & styles if user uploaded a reference template
+  // 2. Fix Persian text inside OMML math runs (`<m:r>`)
+  const docFile = zip.file('word/document.xml');
+  if (docFile) {
+    const docXml = await docFile.async('string');
+    if (docXml.includes('<m:r>')) {
+      zip.file('word/document.xml', fixPersianOmmlRuns(docXml));
+    }
+  }
+
+  // 3. Apply Reference .docx theme & styles if user uploaded a reference template
   if (referenceTemplate?.buffer) {
     try {
       const refZip = await JSZip.loadAsync(referenceTemplate.buffer);

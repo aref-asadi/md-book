@@ -120,13 +120,13 @@ function detectImageType(mimeType: string): 'png' | 'jpg' | 'gif' | 'bmp' {
 }
 
 /**
- * Returns true if a text block is predominantly Latin/English (so it should be
- * formatted LTR with Latin font even when embedded inside an RTL Persian document).
+ * Returns true if a text block is predominantly Latin/English (including short lines
+ * like `July 2026`, `By:`, `Title:`, `Year:`) so it renders LTR with Latin numerals.
  */
 function isPredominantlyLatin(text: string): boolean {
   const persianCount = (text.match(/[\u0600-\u06FF]/g) ?? []).length;
   const latinCount = (text.match(/[A-Za-z]/g) ?? []).length;
-  if (latinCount >= 8 && persianCount === 0) return true;
+  if (latinCount >= 2 && persianCount === 0) return true;
   if (latinCount >= 24 && latinCount > persianCount * 4) return true;
   return false;
 }
@@ -162,11 +162,6 @@ function createTextRun(
   });
 }
 
-/**
- * Splits mixed RTL Persian & LTR Latin text cleanly into separate OpenXML runs.
- * Parentheses `(` and `)` intentionally remain in the surrounding RTL runs so Word's
- * native BiDi mirroring renders `(Berberis vulgaris)` and `میانگین (mm)` without flipping.
- */
 function createBidiTextRuns(
   text: string,
   style: BookStyleConfig,
@@ -191,7 +186,6 @@ function createBidiTextRuns(
     return [createTextRun(text, style, opts)];
   }
 
-  // Split ONLY bare Latin words/phrases — keep outer `(` and `)` in the RTL runs
   const segments = text.split(
     /([A-Za-z][A-Za-z0-9._:/+-]*(?:\s+[A-Za-z0-9._:/+-]+)*)/g
   );
@@ -332,7 +326,9 @@ function parseInlineRuns(
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
       pushTextRuns([new TextRun({ break: 1 })]);
     } else if (token.type === 'text') {
-      const parts = token.content.split(/(\[\^[^\]]+\]|(?<!\$)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\$))/g);
+      const parts = token.content.split(
+        /(\[\^[^\]]+\]|\$\$[^$]+\$\$|(?<!\$)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\$))/g
+      );
       for (const part of parts) {
         if (!part) continue;
         const fnMatch = part.match(/^\[\^([^\]]+)\]$/);
@@ -342,6 +338,11 @@ function parseInlineRuns(
             runs.push(new FootnoteReferenceRun(fn.id));
             continue;
           }
+        }
+        const displayMathMatch = part.match(/^\$\$([^$]+)\$\$$/);
+        if (displayMathMatch && activeLinkHref === null) {
+          runs.push(latexToDocxMath(displayMathMatch[1].trim()));
+          continue;
         }
         const mathMatch = part.match(/^\$([^$\n]+)\$$/);
         if (mathMatch && activeLinkHref === null) {
@@ -366,11 +367,6 @@ function parseInlineRuns(
   return runs;
 }
 
-/**
- * Builds the list title (`فهرست مطالب` / `فهرست جداول` / ...) and the single-paragraph
- * tab-stopped `عنوان ... صفحه` header row (Appendices 8-11) without using a Table
- * so Word never floats or pushes the header below the TOC field.
- */
 function buildListTitleAndColumnHeader(
   listTitle: string,
   style: BookStyleConfig,
@@ -459,8 +455,6 @@ function buildHeadingParagraphs(
       ? (spec.pageBreakBefore || style.editorial.chapterStartsOnNewPage) && !isFirstChapter
       : spec.pageBreakBefore);
 
-  // Alborz Thesis Appendix 19: Dedicated chapter title page (10 cm top margin = 20mm page + 80mm before;
-  // Chapter label B Titr 18pt, Chapter title B Titr 22pt)
   if (level === 1 && style.editorial.chapterTitleOnSeparatePage) {
     const colonIdx = rawText.search(/[:：]/);
     const topSpaceTwips = mmToTwips(Math.max(20, 100 - style.page.marginsMm.top));
@@ -659,11 +653,6 @@ function buildHeaderFooter(
   return { header, footer };
 }
 
-/**
- * Builds native Word `SEQ` captions (`جدول ۴-۱: عنوان`).
- * Under RTL, appends RLM (`\u200F`) after the hyphen so Word strictly places
- * the chapter number on the right and the `SEQ` number on the left (Alborz §1-9-1).
- */
 function buildSeqCaptionChildren(
   kind: 'table' | 'figure' | 'chart',
   style: BookStyleConfig,
@@ -766,7 +755,6 @@ export async function compileProjectToDocx(
   const mediaMap = new Map(mediaAssets.map((m) => [m.path, m]));
   const tableStyleVariant = style.tableStyle ?? 'grid';
 
-  // 1. Unified Markdown-First parser
   const parsedDoc = parseMarkdownDocument(project, options.includeToc ?? true);
   const { cover, frontMatter, thesis, includeToc, lotMode, lofMode, locMode } = parsedDoc;
 
@@ -790,11 +778,9 @@ export async function compileProjectToDocx(
   );
   const { bodyMarkdown, footnotesByLabel } = extractMultiParagraphFootnotes(processedMarkdown);
 
-  // 2. Parse Markdown to tokens
   const md = new MarkdownIt({ html: true, linkify: false, typographer: false }).use(footnotePlugin);
   const tokens = md.parse(bodyMarkdown, {});
 
-  // 3. Build body chunks
   const splitOnOddChapter = parsedDoc.oddPageChapters ?? style.editorial.chapterStartsOnOddPage;
   const chapterChunks: Array<Array<Paragraph | Table>> = [[]];
   let currentChunk = chapterChunks[0];
@@ -1105,6 +1091,31 @@ export async function compileProjectToDocx(
         const media = mediaMap.get(src);
 
         if (media) {
+          const noCaption = !rawAlt || /\{nocaption\}/i.test(rawAlt);
+          const aspect = media.height > 0 ? media.width / media.height : 1.5;
+          const targetWidth = Math.min(media.width, maxImgWidthPx);
+          const targetHeight = Math.round(targetWidth / aspect);
+
+          if (noCaption) {
+            currentChunk.push(
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: ptToTwips(8), after: ptToTwips(8) },
+                children: [
+                  new ImageRun({
+                    data: new Uint8Array(media.buffer),
+                    transformation: { width: targetWidth, height: targetHeight },
+                    type: detectImageType(media.mimeType),
+                  }),
+                ],
+              })
+            );
+            lastWasManualPageBreak = false;
+            justAfterHeading = false;
+            i += 3;
+            continue;
+          }
+
           const chartPrefixMatch = rawAlt.match(/^(?:نمودار|Chart)\s*[:：]\s*(.*)$/i);
           const isChart = Boolean(chartPrefixMatch);
           const cleanAlt = chartPrefixMatch ? chartPrefixMatch[1].trim() : rawAlt;
@@ -1116,10 +1127,6 @@ export async function compileProjectToDocx(
             figureCount += 1;
             chapterFigureCount += 1;
           }
-
-          const aspect = media.height > 0 ? media.width / media.height : 1.5;
-          const targetWidth = Math.min(media.width, maxImgWidthPx);
-          const targetHeight = Math.round(targetWidth / aspect);
 
           const captionPara = new Paragraph({
             style: 'Caption',
@@ -1337,7 +1344,6 @@ export async function compileProjectToDocx(
       const captionMeta = pendingTableCaptionMeta;
       pendingTableCaptionMeta = undefined;
 
-      // Pre-scan table structure to detect wide/matrix/LTR tables cleanly
       const rawRows: Array<{ isHeader: boolean; cells: MdToken[] }> = [];
       let scanInHeader = false;
       i += 1;
@@ -1527,7 +1533,6 @@ export async function compileProjectToDocx(
     i += 1;
   }
 
-  // 4. Append Bibliography section
   if (citedEntries.length > 0) {
     popRedundantPageBreak();
     currentChunk.push(
@@ -1588,7 +1593,6 @@ export async function compileProjectToDocx(
     });
   }
 
-  // 4b. Post-Bibliography Thesis Sections (§2-19, §2-20, §2-21)
   const appendSimpleThesisSection = (headingTitle: string, rawText: string | undefined) => {
     if (!rawText?.trim()) return;
     popRedundantPageBreak();
@@ -1630,7 +1634,6 @@ export async function compileProjectToDocx(
     appendSimpleThesisSection('صورت‌جلسه دفاع از پایان‌نامه', thesis.defenseMinutesText);
   }
 
-  // 5. Build native OpenXML Footnotes map
   const footnotes: Record<number, { children: Paragraph[] }> = {};
   footnotesByLabel.forEach((fn) => {
     footnotes[fn.id] = {
@@ -1653,7 +1656,6 @@ export async function compileProjectToDocx(
     };
   });
 
-  // 6. Assemble Document Sections
   const sections: ISectionOptions[] = [];
   const pageSize = {
     width: mmToTwips(style.page.widthMm),
@@ -2062,7 +2064,6 @@ export async function compileProjectToDocx(
     }
   }
 
-  // 6d. Front Matter Section
   const frontMatterPages: Array<Array<Paragraph | Table | TableOfContents>> = [];
 
   if (thesis.enabled && thesis.declarationText?.trim()) {
@@ -2419,7 +2420,6 @@ export async function compileProjectToDocx(
     }
   }
 
-  // Join front-matter pages with PageBreak ONLY between pages (never trailing blank page!)
   if (frontMatterPages.length > 0) {
     const frontMatterChildren: Array<Paragraph | Table | TableOfContents> = [];
     frontMatterPages.forEach((pg, idx) => {
@@ -2466,7 +2466,6 @@ export async function compileProjectToDocx(
     });
   }
 
-  // 6e. Main Body Sections
   const oddHF = buildHeaderFooter(style, cover.title || project.name, cover.author || '', 'odd');
   const evenHF = buildHeaderFooter(style, cover.title || project.name, cover.author || '', 'even');
 
@@ -2501,7 +2500,6 @@ export async function compileProjectToDocx(
     });
   });
 
-  // 6f. English Back-Matter Section (Declaration -> Abstract -> English Title Page)
   const hasEnglishBackMatter = Boolean(
     thesis.enabled &&
       (thesis.englishDeclaration?.trim() ||
