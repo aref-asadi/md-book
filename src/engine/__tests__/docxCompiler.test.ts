@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML with black headings, uniform SEQ caption sizing, RTL TableofFigures, consistent math alignment, and Declaration->Abstract->Title order', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with black headings, uniform SEQ caption sizing, complex RTL TableofFigures, explicit bidi=0 math alignment, and Declaration->Abstract->Title order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -88,8 +88,12 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toMatch(/<w:fldSimple[^>]*w:instr="SEQ جدول[^"]*"[^>]*><w:r><w:rPr>[\s\S]*?<w:sz w:val="24"\/>/);
     // All headings explicitly black (#000000)
     expect(docXml).toContain('<w:color w:val="000000"/>');
-    // LOT paragraph uses TableofFigures style
+    // LOT uses TableofFigures style + upgraded complex fldChar TOC field
     expect(docXml).toContain('<w:pStyle w:val="TableofFigures"/>');
+    expect(docXml).toContain('TOC \\h \\z \\c &quot;جدول&quot;');
+    expect(docXml).toContain('w:fldCharType="begin" w:dirty="true"');
+    // Standalone math paragraphs explicitly set <w:bidi w:val="0"/> and left alignment
+    expect(docXml).toContain('<w:bidi w:val="0"/><w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="left"/>');
     // Protected underscore math rendered as OMML <m:f>
     expect(docXml).toContain('<m:f>');
     expect(docXml).not.toContain('MDBOOKMATH');
@@ -102,6 +106,7 @@ describe('DOCX compiler OpenXML output', () => {
     expect(stylesXml).toContain('w:styleId="TOC1"');
     expect(stylesXml).toContain('w:styleId="TableofFigures"');
     expect(stylesXml).toContain('w:styleId="Caption"');
+    expect(stylesXml).toContain('<w:bidi w:val="1"/>');
     expect(stylesXml).toContain('w:leader="dot"');
     // Auto LOF & LOC omitted when 0 figures/charts exist
     expect(docXml).not.toContain('فهرست شکل‌ها');
