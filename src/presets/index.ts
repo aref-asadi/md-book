@@ -103,7 +103,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
         chapterTitleOnSeparatePage: true,
         chapterPrefixedCaptions: true,
         mathAlignment: 'left',
-        differentFirstPage: true,
+        differentFirstPage: false,
         evenAndOddHeaders: false,
         tableCaptionPosition: 'above',
         figureCaptionPosition: 'below',
