@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML with RLM SEQ captions, tab-stopped TOC headers, auto-LTR English paragraphs, compact/LTR tables, and Declaration->Abstract->Title order', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with RLM SEQ captions, tab-stopped TOC headers, short auto-LTR lines, Persian OMML RTL runs, and Declaration->Abstract->Title order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -46,7 +46,9 @@ describe('DOCX compiler OpenXML output', () => {
         '',
         'این متن شامل اصطلاح لاتین (Berberis vulgaris) و ارجاع به [@tbl:res] و پانوشت[^1] است.',
         '',
-        'This standalone English sentence should automatically be rendered LTR in Word.',
+        'July 2026',
+        '',
+        '$$Rf = \\frac{مسافت طی شده توسط لکه}{مسافت طی شده توسط جبهه حلال}$$',
         '',
         'جدول: نتایج آزمایشگاهی {#tbl:res ltr compact}',
         '| Sample | Result |',
@@ -74,14 +76,19 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toContain('نتایج آزمایشگاهی');
     expect(docXml).toContain('نتایج بر اساس آزمون استاندارد است');
     expect(docXml).toContain('Berberis vulgaris');
-    // Tab-stopped TOC/LOT headers (`عنوان` + tab + `صفحه`)
+    // Short English line stays LTR with Latin digits
+    expect(docXml).toContain('July 2026');
+    expect(docXml).not.toContain('۲۰۲۶ July');
+    // Persian OMML fraction gets <m:nor/> and <w:rtl/>
+    expect(docXml).toContain('<m:rPr><m:nor/></m:rPr><w:rPr><w:rtl/></w:rPr>');
+    // Tab-stopped TOC/LOT headers
     expect(docXml).toContain('فهرست جداول');
     expect(docXml).toContain('صفحه');
     expect(docXml).toContain('<w:tab w:val="right"');
     // Auto LOF & LOC omitted when 0 figures/charts exist
     expect(docXml).not.toContain('فهرست شکل‌ها');
     expect(docXml).not.toContain('فهرست نمودارها');
-    // English back-matter order: Declaration MUST appear before Abstract, and Consultant(s) used
+    // English back-matter order: Declaration before Abstract, Consultant(s) used
     expect(docXml!.indexOf('Declaration')).toBeGreaterThan(-1);
     expect(docXml!.indexOf('Abstract:')).toBeGreaterThan(docXml!.indexOf('Declaration'));
     expect(docXml).toContain('Consultant(s):');

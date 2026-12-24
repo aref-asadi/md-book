@@ -7,7 +7,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
     localizedName: 'پایان‌نامه (دانشگاه علوم پزشکی البرز)',
     category: 'academic',
     description:
-      'منطبق بر دستورالعمل رسمی دی ۱۴۰۲ دانشگاه علوم پزشکی البرز: قطع A4 دورو با حاشیه آینه‌ای (عطف ۳ سم و بقیه ۲ سم)، متن B Nazanin 14 و Times New Roman 12، تیترهای B Titr 16/14/12، صفحه مستقل عنوان فصل (B Titr 18/22 با حاشیه ۱۰ سم در صفحه فرد)، کپشن B Nazanin 12 Bold، فهرست جداول/اشکال/نمودارها (SEQ)، فرمول چپ‌چین، منابع Vancouver و بخش انگلیسی انتهایی (اظهارنامه ← چکیده ← صفحه عنوان).',
+      'منطبق بر دستورالعمل رسمی دی ۱۴۰۲ دانشگاه علوم پزشکی البرز: قطع A4 با حاشیه آینه‌ای (عطف ۳ سم و بقیه ۲ سم)، متن B Nazanin 14 و Times New Roman 12، تیترهای B Titr 16/14/12، صفحه مستقل عنوان فصل (B Titr 18/22 با حاشیه ۱۰ سم)، کپشن B Nazanin 12 Bold، فهرست جداول/اشکال/نمودارها (SEQ)، فرمول چپ‌چین، منابع Vancouver و بخش انگلیسی انتهایی (اظهارنامه ← چکیده ← صفحه عنوان).',
     config: {
       direction: 'rtl',
       language: 'fa',
@@ -99,7 +99,7 @@ export const BUILTIN_PRESETS: TypographyPreset[] = [
       editorial: {
         autoNumberHeadings: true,
         chapterStartsOnNewPage: true,
-        chapterStartsOnOddPage: true,
+        chapterStartsOnOddPage: false,
         chapterTitleOnSeparatePage: true,
         chapterPrefixedCaptions: true,
         mathAlignment: 'left',
