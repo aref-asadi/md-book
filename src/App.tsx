@@ -234,10 +234,9 @@ export const App: React.FC = () => {
 
   const handleImportDocx = async (file: File) => {
     try {
-      setStatusMsg('در حال تبدیل متن، تصاویر و فرمول‌های Word به Markdown...');
+      setStatusMsg('در حال تبدیل متن، ساختار، تصاویر و فرمول‌های Word به Markdown...');
       const { markdown, images, stats } = await importDocxToMarkdown(file);
 
-      // Persist all extracted Word images into IndexedDB Media Vault
       for (const img of images) {
         const imgFile = new File([img.buffer], img.fileName, { type: img.mimeType });
         await uploadMediaFile(imgFile, img.path);
@@ -247,11 +246,28 @@ export const App: React.FC = () => {
       }
 
       const cleanName = file.name.replace(/\.docx$/i, '');
-      setProject((p) => ({
-        ...p,
-        name: cleanName,
-        markdown: `---\npreset: ${p.activePresetId}\ntitle: ${cleanName}\ntoc: true\n---\n\n${markdown}`,
-      }));
+      const hasStructuredFrontmatter = /^---\r?\n/.test(markdown);
+
+      if (hasStructuredFrontmatter) {
+        const { meta } = parseExtendedFrontmatter(markdown);
+        const matchedPreset = meta.preset
+          ? BUILTIN_PRESETS.find((pr) => pr.id === meta.preset)
+          : undefined;
+        setProject((p) => ({
+          ...p,
+          name: meta.title || cleanName,
+          markdown,
+          activePresetId: matchedPreset ? matchedPreset.id : p.activePresetId,
+          style: matchedPreset ? structuredClone(matchedPreset.config) : p.style,
+        }));
+      } else {
+        setProject((p) => ({
+          ...p,
+          name: cleanName,
+          markdown: `---\npreset: ${p.activePresetId}\ntitle: ${cleanName}\ntoc: true\n---\n\n${markdown}`,
+        }));
+      }
+
       setStatusMsg(
         `«${file.name}» وارد شد (${stats.headings} تیتر، ${stats.tables} جدول، ${stats.images} تصویر، ${stats.equations} فرمول، ${stats.footnotes} پانوشت).`
       );

@@ -70,14 +70,60 @@ function fixPersianOmmlRuns(documentXml: string): string {
 }
 
 /**
- * Post-processes the compiled `.docx` ZIP archive to add OpenXML features
- * that docx.js does not emit natively:
- * 1. `<w:mirrorMargins/>` in `word/settings.xml` for print book binding.
- * 2. Real TrueType/OpenType font embedding (`word/fonts/*.odttf`, `word/fontTable.xml`,
- *    `word/_rels/fontTable.xml.rels`, `[Content_Types].xml`, and `<w:embedTrueTypeFonts/>`).
- * 3. Proper RTL + `<m:nor/>` marking for Persian text inside OMML math equations.
- * 4. Optional Reference `.docx` theme/style inheritance (`word/theme/theme1.xml`, `word/styles.xml`).
+ * Injects RTL `<w:bidi/>` TOC1, TOC2, TOC3, and TableofFigures styles into `word/styles.xml`
+ * with proper right-aligned dotted tab leaders and Persian fonts so Word's native TOC/LOT/LOF
+ * render cleanly right-to-left (Alborz Appendices 8-11).
  */
+function injectRtlTocStyles(stylesXml: string, style: BookStyleConfig): string {
+  if (style.direction !== 'rtl') return stylesXml;
+  const contentWidthTwips = Math.round(
+    Math.max(60, style.page.widthMm - style.page.marginsMm.inner - style.page.marginsMm.outer) *
+      56.6929133858
+  );
+  const bodyFont = xmlEscape(style.fonts.body);
+  const headingFont = xmlEscape(style.fonts.heading);
+  const bodyHalfPt = Math.round(style.body.fontSizePt * 2);
+
+  const tocStyleDefs = [
+    { id: 'TOC1', name: 'toc 1', indent: 0, font: headingFont, size: Math.min(28, bodyHalfPt), bold: true },
+    { id: 'TOC2', name: 'toc 2', indent: 240, font: bodyFont, size: bodyHalfPt, bold: false },
+    { id: 'TOC3', name: 'toc 3', indent: 480, font: bodyFont, size: Math.max(22, bodyHalfPt - 2), bold: false },
+    { id: 'TableofFigures', name: 'table of figures', indent: 0, font: bodyFont, size: bodyHalfPt, bold: false },
+  ];
+
+  let out = stylesXml;
+  const toAppend: string[] = [];
+
+  for (const def of tocStyleDefs) {
+    if (out.includes(`w:styleId="${def.id}"`)) continue;
+    toAppend.push(
+      `<w:style w:type="paragraph" w:styleId="${def.id}">` +
+        `<w:name w:val="${def.name}"/>` +
+        `<w:basedOn w:val="Normal"/>` +
+        `<w:next w:val="Normal"/>` +
+        `<w:pPr>` +
+        `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${contentWidthTwips}"/></w:tabs>` +
+        `<w:bidi/>` +
+        `<w:spacing w:after="60" w:line="276" w:lineRule="auto"/>` +
+        (def.indent > 0 ? `<w:ind w:start="${def.indent}"/>` : '') +
+        `<w:jc w:val="start"/>` +
+        `</w:pPr>` +
+        `<w:rPr>` +
+        `<w:rFonts w:ascii="${def.font}" w:hAnsi="${def.font}" w:cs="${def.font}"/>` +
+        (def.bold ? '<w:b/><w:bCs/>' : '') +
+        `<w:sz w:val="${def.size}"/><w:szCs w:val="${def.size}"/>` +
+        `<w:rtl/>` +
+        `</w:rPr>` +
+        `</w:style>`
+    );
+  }
+
+  if (toAppend.length > 0 && out.includes('</w:styles>')) {
+    out = out.replace('</w:styles>', `${toAppend.join('')}</w:styles>`);
+  }
+  return out;
+}
+
 export async function postProcessDocxBlob(
   docxBlob: Blob,
   options: PostProcessOptions
@@ -132,7 +178,14 @@ export async function postProcessDocxBlob(
     }
   }
 
-  // 3. Apply Reference .docx theme & styles if user uploaded a reference template
+  // 3. Inject RTL TOC & TableofFigures styles into word/styles.xml
+  const stylesFile = zip.file('word/styles.xml');
+  if (stylesFile && !referenceTemplate?.buffer) {
+    const stylesXml = await stylesFile.async('string');
+    zip.file('word/styles.xml', injectRtlTocStyles(stylesXml, style));
+  }
+
+  // 4. Apply Reference .docx theme & styles if user uploaded a reference template
   if (referenceTemplate?.buffer) {
     try {
       const refZip = await JSZip.loadAsync(referenceTemplate.buffer);

@@ -196,6 +196,13 @@ function parseDocumentRels(
   return map;
 }
 
+interface RawInlineSegment {
+  kind: 'text' | 'math';
+  text: string;
+  bold: boolean;
+  italic: boolean;
+}
+
 function extractInlineTextFromParagraph(
   p: Element,
   footnoteMap: Map<string, string>,
@@ -203,11 +210,22 @@ function extractInlineTextFromParagraph(
   imageRelToAssetPath: Map<string, string>,
   stats: DocxImportStats
 ): { text: string; imagePaths: string[]; hasExplicitPageBreak: boolean; isStandaloneMath: boolean } {
-  const parts: string[] = [];
+  const rawSegments: RawInlineSegment[] = [];
   const imagePaths: string[] = [];
   let hasExplicitPageBreak = false;
   let mathCountInPara = 0;
   let nonMathTextLen = 0;
+
+  const pushTextSegment = (text: string, bold: boolean, italic: boolean) => {
+    if (!text) return;
+    const prev = rawSegments[rawSegments.length - 1];
+    // Merge adjacent runs with identical bold/italic flags (also absorbs whitespace between identical runs)
+    if (prev && prev.kind === 'text' && prev.bold === bold && prev.italic === italic) {
+      prev.text += text;
+      return;
+    }
+    rawSegments.push({ kind: 'text', text, bold, italic });
+  };
 
   const walkNode = (container: Element) => {
     for (let i = 0; i < container.childNodes.length; i++) {
@@ -226,7 +244,7 @@ function extractInlineTextFromParagraph(
         if (latex) {
           mathCountInPara += 1;
           stats.equations += 1;
-          parts.push(`$${latex}$`);
+          rawSegments.push({ kind: 'math', text: `$${latex}$`, bold: false, italic: false });
         }
         continue;
       }
@@ -275,30 +293,60 @@ function extractInlineTextFromParagraph(
 
       if (!runText) continue;
       nonMathTextLen += runText.trim().length;
-
-      const leadingMatch = runText.match(/^\s*/);
-      const trailingMatch = runText.match(/\s*$/);
-      const leading = leadingMatch ? leadingMatch[0] : '';
-      const trailing = trailingMatch ? trailingMatch[0] : '';
-      const core = runText.slice(leading.length, runText.length - trailing.length);
-
-      if (!core) {
-        parts.push(runText);
-      } else {
-        let formatted = core;
-        if (isBold && isItalic) formatted = `***${formatted}***`;
-        else if (isBold) formatted = `**${formatted}**`;
-        else if (isItalic) formatted = `*${formatted}*`;
-        parts.push(`${leading}${formatted}${trailing}`);
-      }
+      pushTextSegment(runText, isBold, isItalic);
     }
   };
 
   walkNode(p);
 
+  // Merge whitespace-only segments sitting between two segments with the same bold/italic style
+  const merged: RawInlineSegment[] = [];
+  for (let idx = 0; idx < rawSegments.length; idx++) {
+    const seg = rawSegments[idx];
+    const prev = merged[merged.length - 1];
+    const next = rawSegments[idx + 1];
+    if (
+      seg.kind === 'text' &&
+      /^\s+$/.test(seg.text) &&
+      prev &&
+      prev.kind === 'text' &&
+      next &&
+      next.kind === 'text' &&
+      prev.bold === next.bold &&
+      prev.italic === next.italic
+    ) {
+      prev.text += seg.text + next.text;
+      idx += 1;
+      continue;
+    }
+    if (
+      prev &&
+      prev.kind === 'text' &&
+      seg.kind === 'text' &&
+      prev.bold === seg.bold &&
+      prev.italic === seg.italic
+    ) {
+      prev.text += seg.text;
+      continue;
+    }
+    merged.push({ ...seg });
+  }
+
+  const parts = merged.map((seg) => {
+    if (seg.kind === 'math') return seg.text;
+    const leading = seg.text.match(/^\s*/)?.[0] ?? '';
+    const trailing = seg.text.match(/\s*$/)?.[0] ?? '';
+    const core = seg.text.slice(leading.length, seg.text.length - trailing.length);
+    if (!core) return seg.text;
+    let formatted = core;
+    if (seg.bold && seg.italic) formatted = `***${formatted}***`;
+    else if (seg.bold) formatted = `**${formatted}**`;
+    else if (seg.italic) formatted = `*${formatted}*`;
+    return `${leading}${formatted}${trailing}`;
+  });
+
   const joined = parts
     .join('')
-    .replace(/\*\*\*\*/g, '')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 
@@ -346,9 +394,9 @@ function convertTableToMarkdown(
   usedFootnoteIds: Set<string>,
   imageRelToAssetPath: Map<string, string>,
   stats: DocxImportStats
-): string {
+): { markdown: string; matrix: string[][] } {
   const rows = directChildrenByLocalName(tbl, 'tr');
-  if (rows.length === 0) return '';
+  if (rows.length === 0) return { markdown: '', matrix: [] };
 
   const matrix: string[][] = [];
   for (const tr of rows) {
@@ -371,7 +419,7 @@ function convertTableToMarkdown(
     if (rowValues.length > 0) matrix.push(rowValues);
   }
 
-  if (matrix.length === 0) return '';
+  if (matrix.length === 0) return { markdown: '', matrix: [] };
   const colCount = Math.max(...matrix.map((r) => r.length));
   const normalizeRow = (r: string[]) => {
     const padded = [...r];
@@ -385,7 +433,414 @@ function convertTableToMarkdown(
     ...matrix.slice(1).map(normalizeRow),
   ];
 
-  return lines.join('\n');
+  return { markdown: lines.join('\n'), matrix };
+}
+
+function stripMdFormatting(text: string): string {
+  return text.replace(/[*_`]/g, '').trim();
+}
+
+function stripLeadingHeadingNumber(text: string): string {
+  return text.replace(/^[۰-۹0-9]+(?:[.\-–/٫,][۰-۹0-9]+)*\s*[.\-–:：]?\s+/, '').trim();
+}
+
+interface RawDocItem {
+  kind: 'heading' | 'paragraph' | 'list' | 'quote' | 'table' | 'image' | 'math' | 'pagebreak';
+  text: string;
+  level?: number;
+  imagePath?: string;
+  tableMatrix?: string[][];
+}
+
+/**
+ * Post-processes imported Word items into clean Markdown-First structure when a Persian
+ * academic thesis is detected:
+ * - Extracts cover metadata, Bismillah image, and student signature into YAML Frontmatter
+ * - Converts Declaration, Copyright, Dedication, Acknowledgements, Abstract, Abbreviations,
+ *   English Declaration, English Abstract, and English Title Page into `:::` / frontmatter
+ * - Removes stale Word-generated TOC / LOT / LOF pages (since md-book builds live fields)
+ * - Converts `جدول X-Y ...` before tables to `جدول: ...` and `شکل X-Y ...` after images into alt text
+ */
+function structureImportedThesis(items: RawDocItem[]): string | null {
+  const plainTexts = items.map((it) => stripMdFormatting(it.text));
+  const chapter1Idx = items.findIndex(
+    (it, idx) =>
+      (it.kind === 'heading' || it.kind === 'paragraph') &&
+      /^(?:[۰-۹0-9]+[.\s-]*)?فصل\s+اول\b/.test(plainTexts[idx]) &&
+      idx > 5
+  );
+
+  // Only engage Thesis structuring if we clearly detect a Persian thesis with Chapter 1
+  const hasThesisMarkers =
+    chapter1Idx !== -1 &&
+    plainTexts
+      .slice(0, chapter1Idx)
+      .some((t) => /دانشگاه\s+علوم\s+پزشکی|اظهارنامه\s+دانشجو|حق\s+چاپ|چکیده/.test(t));
+
+  if (!hasThesisMarkers) return null;
+
+  const frontMeta: Record<string, string> = {};
+  const blocks: string[] = [];
+
+  // 1. Parse Front-Matter (items[0 .. chapter1Idx - 1])
+  type FmSection =
+    | 'cover'
+    | 'declaration'
+    | 'copyright'
+    | 'dedication'
+    | 'acknowledgements'
+    | 'abstract'
+    | 'abbreviations'
+    | 'skip_toc';
+
+  let fmSection: FmSection = 'cover';
+  const coverLines: string[] = [];
+  const sectionBuffers: Record<string, string[]> = {
+    declaration: [],
+    copyright: [],
+    dedication: [],
+    acknowledgements: [],
+    abstract: [],
+    abbreviations: [],
+  };
+
+  for (let i = 0; i < chapter1Idx; i++) {
+    const it = items[i];
+    const plain = plainTexts[i];
+
+    if (it.kind === 'pagebreak') continue;
+
+    // Detect Bismillah image (first image in cover area)
+    if (it.kind === 'image' && it.imagePath) {
+      if (fmSection === 'cover' && !frontMeta.bismillah) {
+        frontMeta.bismillah = it.imagePath;
+      } else if (
+        (fmSection === 'declaration' || fmSection === 'copyright') &&
+        !frontMeta.signature
+      ) {
+        frontMeta.signature = it.imagePath;
+      }
+      continue;
+    }
+
+    // Section transitions in front matter
+    if (/^اظهار\s*نامه\s+دانشجو/.test(plain)) {
+      fmSection = 'declaration';
+      continue;
+    }
+    if (/^حق\s*چاپ/.test(plain)) {
+      fmSection = 'copyright';
+      continue;
+    }
+    if (/^تقدیم\s*به/.test(plain)) {
+      fmSection = 'dedication';
+      continue;
+    }
+    if (/^(?:سپاسگزاری|سپاس\s+بیکران|تقدیر\s+و\s+تشکر)/.test(plain)) {
+      fmSection = 'acknowledgements';
+      continue;
+    }
+    if (/^چکیده(?:\s+فارسی)?\s*[:：]?$/.test(plain)) {
+      fmSection = 'abstract';
+      continue;
+    }
+    if (/^(?:فهرست\s+علائم\s+و\s+)?اختصارات\s*[:：]?$/.test(plain)) {
+      fmSection = 'abbreviations';
+      continue;
+    }
+    if (/^فهرست\s+(?:مطالب|جداول|جدول|شکل|اشکال|نمودار)/.test(plain)) {
+      fmSection = 'skip_toc';
+      continue;
+    }
+
+    if (fmSection === 'skip_toc') continue;
+
+    if (fmSection === 'cover') {
+      if (plain && !/^بسم\s+الله/.test(plain)) {
+        coverLines.push(plain);
+      }
+      continue;
+    }
+
+    if (fmSection === 'abbreviations' && it.kind === 'table' && it.tableMatrix) {
+      for (const row of it.tableMatrix) {
+        if (row.length >= 2) {
+          const a = stripMdFormatting(row[0]);
+          const b = stripMdFormatting(row[1]);
+          if (a && b) {
+            // Put shorter acronym on left
+            const [sym, meaning] = a.length <= b.length ? [a, b] : [b, a];
+            sectionBuffers.abbreviations.push(`${sym} | ${meaning}`);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (
+      (fmSection === 'declaration' || fmSection === 'copyright') &&
+      /^(?:امضای\s+دان|نام\s+و\s+نام\s+خانوادگی\s+دانشجو|امضاء\s+و\s+تاریخ|تاریخ$)/.test(plain)
+    ) {
+      continue;
+    }
+
+    if (plain) {
+      sectionBuffers[fmSection]?.push(it.text);
+    }
+  }
+
+  // Extract structured cover fields from coverLines
+  for (let c = 0; c < coverLines.length; c++) {
+    const ln = coverLines[c];
+    const next = coverLines[c + 1] ?? '';
+    if (/^دانشگاه\s+/.test(ln) && !frontMeta.university) {
+      frontMeta.university = ln;
+    } else if (/^دانشکده\s+/.test(ln) && !frontMeta.faculty) {
+      frontMeta.faculty = ln;
+    } else if (/^پایان‌?نامه\s+/.test(ln) && !frontMeta.degree) {
+      frontMeta.degree = ln;
+    } else if (/^عنوان\s*[:：]?$/.test(ln) && next) {
+      frontMeta.title = next;
+      c += 1;
+    } else if (/^استاد(?:ان)?\s+راهنما\s*[:：]?$/.test(ln) && next) {
+      frontMeta.supervisor = next;
+      c += 1;
+    } else if (/^استاد(?:ان)?\s+مشاور\s*[:：]?$/.test(ln) && next) {
+      frontMeta.advisor = next;
+      c += 1;
+    } else if (/^نگارنده\s*[:：]?$/.test(ln) && next) {
+      frontMeta.author = next;
+      c += 1;
+    } else if (/^شماره\s+پایان‌?نامه\s*[:：]?\s*(.+)$/.test(ln)) {
+      const m = ln.match(/^شماره\s+پایان‌?نامه\s*[:：]?\s*(.+)$/);
+      if (m) frontMeta.register_number = m[1].trim();
+    } else if (
+      /(?:فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی|بهمن|اسفند|بهار|تابستان|پاییز|زمستان)\s+[۰-۹0-9]{4}/.test(
+        ln
+      ) &&
+      !frontMeta.year
+    ) {
+      frontMeta.year = ln;
+    }
+  }
+
+  if (!frontMeta.bismillah) frontMeta.bismillah = 'true';
+
+  // 2. Scan Back-Matter (English Abstract, Declaration, English Title Page) from the tail
+  let bodyEndIdx = items.length;
+  const enAbstractLines: string[] = [];
+  const enDeclLines: string[] = [];
+  const enTitleLines: string[] = [];
+
+  const enStartIdx = items.findIndex(
+    (it, idx) =>
+      idx > chapter1Idx &&
+      (it.kind === 'heading' || it.kind === 'paragraph') &&
+      /^(?:Abstract\s*[:：]?|Declaration\s*[:：]?)$/i.test(plainTexts[idx])
+  );
+
+  if (enStartIdx !== -1) {
+    bodyEndIdx = enStartIdx;
+    let enMode: 'abstract' | 'declaration' | 'title' | 'skip' = 'abstract';
+    for (let j = enStartIdx; j < items.length; j++) {
+      const it = items[j];
+      const plain = plainTexts[j];
+      if (it.kind === 'pagebreak') continue;
+      if (it.kind === 'image' && it.imagePath) {
+        if (enMode === 'declaration' && !frontMeta.signature) {
+          frontMeta.signature = it.imagePath;
+        }
+        continue;
+      }
+
+      if (/^Abstract\s*[:：]?$/i.test(plain)) {
+        enMode = 'abstract';
+        continue;
+      }
+      if (/^Declaration\s*[:：]?$/i.test(plain)) {
+        enMode = 'declaration';
+        continue;
+      }
+      if (/^ترجمان\s*دانش/.test(plain)) {
+        enMode = 'skip';
+        continue;
+      }
+      if (/^Alborz\s+university/i.test(plain)) {
+        enMode = 'title';
+        enTitleLines.push(plain);
+        continue;
+      }
+      if (enMode === 'skip') continue;
+
+      if (enMode === 'abstract' && plain) {
+        enAbstractLines.push(plain);
+      } else if (enMode === 'declaration' && plain) {
+        if (/^(?:Student'?s\s+Name|Date\s+and\s+Signature)/i.test(plain)) continue;
+        enDeclLines.push(plain);
+      } else if (enMode === 'title' && plain) {
+        enTitleLines.push(plain);
+      }
+    }
+
+    for (let t = 0; t < enTitleLines.length; t++) {
+      const ln = enTitleLines[t];
+      const next = enTitleLines[t + 1] ?? '';
+      if (/^Alborz\s+university/i.test(ln)) frontMeta.en_university = ln;
+      else if (/^(?:Faculty|School)\s+of/i.test(ln)) frontMeta.en_faculty = ln;
+      else if (/^A\s+thesis/i.test(ln)) frontMeta.en_degree = ln;
+      else if (/^Title\s*:?$/i.test(ln) && next) {
+        frontMeta.en_title = next;
+        t += 1;
+      } else if (/^Supervisor(?:\(s\))?\s*:?$/i.test(ln) && next) {
+        frontMeta.en_supervisor = next;
+        t += 1;
+      } else if (/^(?:Advisor|Consultant)(?:\(s\))?\s*:?$/i.test(ln) && next) {
+        frontMeta.en_consultant = next;
+        t += 1;
+      } else if (/^By\s*:?$/i.test(ln) && next) {
+        frontMeta.en_author = next;
+        t += 1;
+      } else if (/^Year\s*:?$/i.test(ln) && next) {
+        frontMeta.en_year = next;
+        t += 1;
+      } else if (/^Year\s*:\s*(.+)$/i.test(ln)) {
+        frontMeta.en_year = ln.replace(/^Year\s*:\s*/i, '').trim();
+      }
+    }
+  }
+
+  // 3. Emit YAML Frontmatter
+  const yamlLines = ['---', 'preset: academic-alborz-thesis'];
+  const orderedKeys = [
+    'title',
+    'author',
+    'year',
+    'university',
+    'faculty',
+    'degree',
+    'supervisor',
+    'advisor',
+    'register_number',
+    'bismillah',
+    'signature',
+    'en_title',
+    'en_university',
+    'en_faculty',
+    'en_degree',
+    'en_supervisor',
+    'en_consultant',
+    'en_author',
+    'en_year',
+  ];
+  for (const k of orderedKeys) {
+    if (frontMeta[k]) {
+      yamlLines.push(`${k}: ${frontMeta[k]}`);
+    }
+  }
+  yamlLines.push('toc: true', 'lot: auto', 'lof: auto', 'loc: auto', '---');
+  blocks.push(yamlLines.join('\n'));
+
+  // 4. Emit Front-Matter Structural Blocks
+  if (sectionBuffers.declaration.length > 0) {
+    blocks.push(`:::declaration\n${sectionBuffers.declaration.join('\n\n')}\n:::`);
+  }
+  if (sectionBuffers.copyright.length > 0) {
+    blocks.push(`:::copyright\n${sectionBuffers.copyright.join('\n')}\n:::`);
+  }
+  if (sectionBuffers.dedication.length > 0) {
+    blocks.push(`:::dedication\n${sectionBuffers.dedication.join('\n\n')}\n:::`);
+  }
+  if (sectionBuffers.acknowledgements.length > 0) {
+    blocks.push(`:::acknowledgements\n${sectionBuffers.acknowledgements.join('\n\n')}\n:::`);
+  }
+  if (sectionBuffers.abstract.length > 0) {
+    blocks.push(`:::abstract\n${sectionBuffers.abstract.join('\n\n')}\n:::`);
+  }
+  if (sectionBuffers.abbreviations.length > 0) {
+    blocks.push(`:::abbreviations\n${sectionBuffers.abbreviations.join('\n')}\n:::`);
+  }
+
+  // 5. Emit Clean Main Body (items[chapter1Idx .. bodyEndIdx - 1])
+  for (let i = chapter1Idx; i < bodyEndIdx; i++) {
+    const it = items[i];
+    const plain = plainTexts[i];
+
+    if (it.kind === 'pagebreak') {
+      continue;
+    }
+
+    // Merge `جدول X-Y <title>` directly before a table into `جدول: <title>` (eliminates duplicate captions)
+    if (
+      it.kind === 'paragraph' &&
+      /^جدول\s+[۰-۹0-9]+[-–.][۰-۹0-9]+/.test(plain) &&
+      items[i + 1]?.kind === 'table'
+    ) {
+      const cleanCap = plain.replace(/^جدول\s+[۰-۹0-9]+[-–.][۰-۹0-9]+\s*[:：.\-]?\s*/, '').trim();
+      blocks.push(`جدول: ${cleanCap || plain}`);
+      continue;
+    }
+
+    // Attach `شکل X-Y <title>` or `نمودار X-Y <title>` directly after an image into its alt text
+    if (it.kind === 'image' && it.imagePath) {
+      const nextPlain = plainTexts[i + 1] ?? '';
+      const figMatch = nextPlain.match(/^شکل\s+[۰-۹0-9]+[-–.][۰-۹0-9]+\s*[:：.\-]?\s*(.+)$/);
+      const chartMatch = nextPlain.match(/^نمودار\s+[۰-۹0-9]+[-–.][۰-۹0-9]+\s*[:：.\-]?\s*(.+)$/);
+      if (chartMatch) {
+        blocks.push(`![نمودار: ${chartMatch[1].trim()}](${it.imagePath})`);
+        i += 1;
+      } else if (figMatch) {
+        blocks.push(`![${figMatch[1].trim()}](${it.imagePath})`);
+        i += 1;
+      } else {
+        blocks.push(`![${it.text}](${it.imagePath})`);
+      }
+      continue;
+    }
+
+    if (it.kind === 'heading') {
+      const lvl = it.level ?? 2;
+      const cleanTitle =
+        lvl === 1
+          ? stripMdFormatting(it.text).replace(/^[۰-۹0-9]+[.\s-]+(?=فصل)/, '')
+          : stripLeadingHeadingNumber(stripMdFormatting(it.text));
+      // Combine `فصل اول` + immediate short subtitle paragraph into `# فصل اول: کلیات و بیان مسئله`
+      if (
+        lvl === 1 &&
+        /^فصل\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|\d+|[۰-۹]+)$/.test(cleanTitle) &&
+        items[i + 1]?.kind === 'paragraph' &&
+        plainTexts[i + 1].length <= 75 &&
+        !/[.؟!]$/.test(plainTexts[i + 1])
+      ) {
+        blocks.push(`# ${cleanTitle}: ${plainTexts[i + 1]}`);
+        i += 1;
+      } else {
+        blocks.push(`${'#'.repeat(lvl)} ${cleanTitle}`);
+      }
+      continue;
+    }
+
+    if (it.kind === 'list') {
+      blocks.push(`- ${it.text}`);
+    } else if (it.kind === 'quote') {
+      blocks.push(`> ${it.text}`);
+    } else if (it.kind === 'math') {
+      blocks.push(`$$${it.text}$$`);
+    } else if (it.kind === 'table') {
+      blocks.push(it.text);
+    } else if (it.text) {
+      blocks.push(it.text);
+    }
+  }
+
+  // 6. Emit English Back-Matter Structural Blocks
+  if (enDeclLines.length > 0) {
+    blocks.push(`:::english-declaration\n${enDeclLines.join('\n\n')}\n:::`);
+  }
+  if (enAbstractLines.length > 0) {
+    blocks.push(`:::english-abstract\n${enAbstractLines.join('\n\n')}\n:::`);
+  }
+
+  return blocks.join('\n\n') + '\n';
 }
 
 export async function importDocxToMarkdown(file: File): Promise<DocxImportResult> {
@@ -441,7 +896,7 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
     throw new Error('ساختار بدنه فایل Word قابل خواندن نیست.');
   }
 
-  const blocks: string[] = [];
+  const items: RawDocItem[] = [];
   const stats: DocxImportStats = {
     headings: 0,
     paragraphs: 0,
@@ -458,7 +913,7 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
     const ln = el.localName || el.nodeName.split(':').pop();
 
     if (ln === 'tbl') {
-      const mdTable = convertTableToMarkdown(
+      const { markdown: mdTable, matrix } = convertTableToMarkdown(
         el,
         footnoteMap,
         usedFootnoteIds,
@@ -466,7 +921,7 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
         stats
       );
       if (mdTable) {
-        blocks.push(mdTable);
+        items.push({ kind: 'table', text: mdTable, tableMatrix: matrix });
         stats.tables += 1;
       }
       continue;
@@ -488,44 +943,36 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
         stats
       );
 
-    if (
-      hasPageBreakBefore &&
-      blocks.length > 0 &&
-      blocks[blocks.length - 1] !== '<!-- pagebreak -->'
-    ) {
-      blocks.push('<!-- pagebreak -->');
+    if (hasPageBreakBefore) {
+      items.push({ kind: 'pagebreak', text: '' });
     }
 
-    // Emit extracted images: leave alt empty (`![](path)`) when no explicit caption text is on the paragraph
     for (const imgPath of imagePaths) {
-      const alt = text ? text.replace(/[*_`]/g, '').trim().slice(0, 120) : '';
-      blocks.push(`![${alt}](${imgPath})`);
+      const alt = text ? stripMdFormatting(text).slice(0, 120) : '';
+      items.push({ kind: 'image', text: alt, imagePath: imgPath });
       stats.images += 1;
     }
 
     if (!text) {
-      if (
-        hasExplicitPageBreak &&
-        blocks.length > 0 &&
-        blocks[blocks.length - 1] !== '<!-- pagebreak -->'
-      ) {
-        blocks.push('<!-- pagebreak -->');
-      }
+      if (hasExplicitPageBreak) items.push({ kind: 'pagebreak', text: '' });
       continue;
     }
 
     if (imagePaths.length > 0 && text.length <= 120) {
-      if (hasExplicitPageBreak) blocks.push('<!-- pagebreak -->');
+      if (hasExplicitPageBreak) items.push({ kind: 'pagebreak', text: '' });
       continue;
     }
 
-    // Emit single-line `$$...$$` so markdown-it never splits or parses underscores inside equations
     if (isStandaloneMath) {
-      blocks.push(`$$${text.slice(1, -1).trim()}$$`);
+      items.push({ kind: 'math', text: text.slice(1, -1).trim() });
       stats.paragraphs += 1;
-      if (hasExplicitPageBreak) blocks.push('<!-- pagebreak -->');
+      if (hasExplicitPageBreak) items.push({ kind: 'pagebreak', text: '' });
       continue;
     }
+
+    const numPr = pPr ? firstChildByLocalName(pPr, 'numPr') : null;
+    const ilvlRaw = numPr ? getAttr(firstChildByLocalName(numPr, 'ilvl'), 'val') : null;
+    const ilvlNum = ilvlRaw !== null ? Number(ilvlRaw) : null;
 
     let headingLevel: number | undefined = headingStyleMap.get(styleId);
     if (!headingLevel) {
@@ -544,24 +991,66 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
       }
     }
 
+    // Refine heading level using Word multilevel list depth (`ilvl=2` -> H3) or explicit 3-part numbering (`3.5.1`)
+    const plain = stripMdFormatting(text);
+    if (headingLevel && headingLevel === 2 && ilvlNum === 2) {
+      headingLevel = 3;
+    } else if (
+      !headingLevel &&
+      /^[۰-۹0-9]+[.\-–٫][۰-۹0-9]+[.\-–٫][۰-۹0-9]+\s+/.test(plain) &&
+      plain.length <= 100
+    ) {
+      headingLevel = 3;
+    }
+
     if (headingLevel) {
-      const cleanHeading = text.replace(/^\*\*(.+)\*\*$/, '$1').trim();
-      blocks.push(`${'#'.repeat(headingLevel)} ${cleanHeading}`);
+      items.push({ kind: 'heading', level: headingLevel, text });
       stats.headings += 1;
-    } else if (pPr && firstChildByLocalName(pPr, 'numPr')) {
-      blocks.push(`- ${text}`);
+    } else if (numPr) {
+      items.push({ kind: 'list', text });
       stats.paragraphs += 1;
     } else if (/quote/.test(styleId)) {
-      blocks.push(`> ${text}`);
+      items.push({ kind: 'quote', text });
       stats.paragraphs += 1;
     } else {
-      blocks.push(text);
+      items.push({ kind: 'paragraph', text });
       stats.paragraphs += 1;
     }
 
-    if (hasExplicitPageBreak && blocks[blocks.length - 1] !== '<!-- pagebreak -->') {
-      blocks.push('<!-- pagebreak -->');
+    if (hasExplicitPageBreak) {
+      items.push({ kind: 'pagebreak', text: '' });
     }
+  }
+
+  // Try smart thesis structuring first; fall back to clean flat Markdown for general Word documents
+  const structuredThesis = structureImportedThesis(items);
+  let finalMarkdown: string;
+
+  if (structuredThesis) {
+    finalMarkdown = structuredThesis;
+  } else {
+    const blocks: string[] = [];
+    for (const it of items) {
+      if (it.kind === 'pagebreak') {
+        if (blocks.length > 0 && blocks[blocks.length - 1] !== '<!-- pagebreak -->') {
+          blocks.push('<!-- pagebreak -->');
+        }
+      } else if (it.kind === 'image' && it.imagePath) {
+        blocks.push(`![${it.text}](${it.imagePath})`);
+      } else if (it.kind === 'math') {
+        blocks.push(`$$${it.text}$$`);
+      } else if (it.kind === 'heading') {
+        const cleanH = it.text.replace(/^\*\*(.+)\*\*$/, '$1').trim();
+        blocks.push(`${'#'.repeat(it.level ?? 2)} ${cleanH}`);
+      } else if (it.kind === 'list') {
+        blocks.push(`- ${it.text}`);
+      } else if (it.kind === 'quote') {
+        blocks.push(`> ${it.text}`);
+      } else {
+        blocks.push(it.text);
+      }
+    }
+    finalMarkdown = blocks.join('\n\n') + '\n';
   }
 
   if (usedFootnoteIds.size > 0) {
@@ -574,12 +1063,12 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
       }
     }
     if (fnDefs.length > 0) {
-      blocks.push(fnDefs.join('\n\n'));
+      finalMarkdown += `\n${fnDefs.join('\n\n')}\n`;
     }
   }
 
   return {
-    markdown: blocks.join('\n\n') + '\n',
+    markdown: finalMarkdown,
     images: extractedImages,
     stats,
   };
