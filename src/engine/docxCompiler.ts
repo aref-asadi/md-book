@@ -119,16 +119,52 @@ function detectImageType(mimeType: string): 'png' | 'jpg' | 'gif' | 'bmp' {
   return 'jpg';
 }
 
-/**
- * Returns true if a text block is predominantly Latin/English (including short lines
- * like `July 2026`, `By:`, `Title:`, `Year:`) so it renders LTR with Latin numerals.
- */
 function isPredominantlyLatin(text: string): boolean {
   const persianCount = (text.match(/[\u0600-\u06FF]/g) ?? []).length;
   const latinCount = (text.match(/[A-Za-z]/g) ?? []).length;
   if (latinCount >= 2 && persianCount === 0) return true;
   if (latinCount >= 24 && latinCount > persianCount * 4) return true;
   return false;
+}
+
+/**
+ * Protects LaTeX math expressions (`$$...$$` and `$...$`) with alphanumeric tokens
+ * before `markdown-it` runs so underscores (`_`) and asterisks (`*`) inside equations
+ * (like `FIC_A`, `OD_{Control}`) are never turned into `<em>` emphasis tags.
+ */
+function protectMathExpressions(markdown: string): {
+  protectedMarkdown: string;
+  mathMap: Map<string, { expr: string; display: boolean }>;
+} {
+  const mathMap = new Map<string, { expr: string; display: boolean }>();
+  let idx = 0;
+
+  // Skip fenced code blocks
+  const parts = markdown.split(/(^```[\s\S]*?^```)/gm);
+  const processedParts = parts.map((part) => {
+    if (part.startsWith('```')) return part;
+
+    // 1. Display math $$...$$ (single or multi-line)
+    let out = part.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr: string) => {
+      const token = `MDBOOKMATHDISPLAY${idx++}END`;
+      mathMap.set(token, { expr: expr.trim(), display: true });
+      return token;
+    });
+
+    // 2. Inline math $...$
+    out = out.replace(/(?<!\$)\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\$)/g, (_m, expr: string) => {
+      const token = `MDBOOKMATHINLINE${idx++}END`;
+      mathMap.set(token, { expr: expr.trim(), display: false });
+      return token;
+    });
+
+    return out;
+  });
+
+  return {
+    protectedMarkdown: processedParts.join(''),
+    mathMap,
+  };
 }
 
 function createTextRun(
@@ -257,6 +293,7 @@ function parseInlineRuns(
   tokens: MdToken[],
   style: BookStyleConfig,
   footnotesByLabel: Map<string, ParsedFootnote>,
+  mathMap: Map<string, { expr: string; display: boolean }>,
   baseOpts?: {
     fontFamily?: string;
     sizePt?: number;
@@ -280,7 +317,23 @@ function parseInlineRuns(
     }
   };
 
-  for (const token of tokens) {
+  // Helper to peek whether adjacent text tokens are purely Latin so spaces between
+  // consecutive italic/bold Latin runs (e.g. `*Berberis* *vulgaris*`) stay LTR.
+  const findPrevText = (idx: number): string => {
+    for (let k = idx - 1; k >= 0; k--) {
+      if (tokens[k].type === 'text' && tokens[k].content.trim()) return tokens[k].content;
+    }
+    return '';
+  };
+  const findNextText = (idx: number): string => {
+    for (let k = idx + 1; k < tokens.length; k++) {
+      if (tokens[k].type === 'text' && tokens[k].content.trim()) return tokens[k].content;
+    }
+    return '';
+  };
+
+  for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+    const token = tokens[tIdx];
     if (token.type === 'link_open') {
       activeLinkHref = token.attrGet('href') || '';
       linkChildren = [];
@@ -326,8 +379,26 @@ function parseInlineRuns(
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
       pushTextRuns([new TextRun({ break: 1 })]);
     } else if (token.type === 'text') {
+      // Keep whitespace between two Latin tokens in LTR so Word never flips `Berberis vulgaris`
+      if (/^\s+$/.test(token.content)) {
+        const prev = findPrevText(tIdx);
+        const next = findNextText(tIdx);
+        const betweenLatin = /[A-Za-z0-9]$/.test(prev.trim()) && /^[A-Za-z0-9]/.test(next.trim());
+        pushTextRuns([
+          createTextRun(token.content, style, {
+            fontFamily: betweenLatin ? style.fonts.latinFallback || baseOpts?.fontFamily : baseOpts?.fontFamily,
+            sizePt: baseOpts?.sizePt,
+            bold,
+            italics,
+            color: activeLinkHref ? '2563EB' : baseOpts?.color,
+            forceLtr: baseOpts?.forceLtr || betweenLatin,
+          }),
+        ]);
+        continue;
+      }
+
       const parts = token.content.split(
-        /(\[\^[^\]]+\]|\$\$[^$]+\$\$|(?<!\$)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\$))/g
+        /(\[\^[^\]]+\]|MDBOOKMATH(?:DISPLAY|INLINE)\d+END)/g
       );
       for (const part of parts) {
         if (!part) continue;
@@ -339,14 +410,8 @@ function parseInlineRuns(
             continue;
           }
         }
-        const displayMathMatch = part.match(/^\$\$([^$]+)\$\$$/);
-        if (displayMathMatch && activeLinkHref === null) {
-          runs.push(latexToDocxMath(displayMathMatch[1].trim()));
-          continue;
-        }
-        const mathMatch = part.match(/^\$([^$\n]+)\$$/);
-        if (mathMatch && activeLinkHref === null) {
-          runs.push(latexToDocxMath(mathMatch[1].trim()));
+        if (mathMap.has(part) && activeLinkHref === null) {
+          runs.push(latexToDocxMath(mathMap.get(part)!.expr));
           continue;
         }
         pushTextRuns(
@@ -395,7 +460,6 @@ function buildListTitleAndColumnHeader(
   const colHeaderPara = new Paragraph({
     bidirectional: true,
     alignment: AlignmentType.START,
-    keepNext: true,
     spacing: { before: ptToTwips(4), after: ptToTwips(10) },
     tabStops: [
       {
@@ -426,9 +490,11 @@ function buildHeadingParagraphs(
   inlineToken: MdToken | undefined,
   style: BookStyleConfig,
   footnotesByLabel: Map<string, ParsedFootnote>,
+  mathMap: Map<string, { expr: string; display: boolean }>,
   counters: number[],
   isFirstChapter: boolean,
-  suppressPageBreak: boolean
+  suppressPageBreak: boolean,
+  combinedChapterSubtitle?: string
 ): Paragraph[] {
   const key = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4';
   const spec: HeadingLevelSpec = style.headings[key];
@@ -459,9 +525,10 @@ function buildHeadingParagraphs(
     const colonIdx = rawText.search(/[:：]/);
     const topSpaceTwips = mmToTwips(Math.max(20, 100 - style.page.marginsMm.top));
 
-    if (colonIdx !== -1) {
-      const partLabel = rawText.slice(0, colonIdx).trim();
-      const partTitle = rawText.slice(colonIdx + 1).trim();
+    if (colonIdx !== -1 || combinedChapterSubtitle) {
+      const partLabel = colonIdx !== -1 ? rawText.slice(0, colonIdx).trim() : rawText;
+      const partTitle =
+        colonIdx !== -1 ? rawText.slice(colonIdx + 1).trim() : combinedChapterSubtitle!.trim();
 
       return [
         new Paragraph({
@@ -505,7 +572,7 @@ function buildHeadingParagraphs(
           before: topSpaceTwips,
           after: ptToTwips(spec.spaceAfterPt),
         },
-        children: parseInlineRuns(inlineToken?.children ?? [], style, footnotesByLabel, {
+        children: parseInlineRuns(inlineToken?.children ?? [], style, footnotesByLabel, mathMap, {
           fontFamily: style.fonts.heading,
           sizePt: 22,
           bold: true,
@@ -532,7 +599,7 @@ function buildHeadingParagraphs(
     );
   }
 
-  const contentRuns = parseInlineRuns(inlineToken?.children ?? [], style, footnotesByLabel, {
+  const contentRuns = parseInlineRuns(inlineToken?.children ?? [], style, footnotesByLabel, mathMap, {
     fontFamily: style.fonts.heading,
     sizePt: spec.fontSizePt,
     bold: spec.bold,
@@ -778,8 +845,11 @@ export async function compileProjectToDocx(
   );
   const { bodyMarkdown, footnotesByLabel } = extractMultiParagraphFootnotes(processedMarkdown);
 
+  // Protect LaTeX math BEFORE markdown-it so underscores (`_`) inside equations never turn into `<em>`
+  const { protectedMarkdown, mathMap } = protectMathExpressions(bodyMarkdown);
+
   const md = new MarkdownIt({ html: true, linkify: false, typographer: false }).use(footnotePlugin);
-  const tokens = md.parse(bodyMarkdown, {});
+  const tokens = md.parse(protectedMarkdown, {});
 
   const splitOnOddChapter = parsedDoc.oddPageChapters ?? style.editorial.chapterStartsOnOddPage;
   const chapterChunks: Array<Array<Paragraph | Table>> = [[]];
@@ -1032,6 +1102,9 @@ export async function compileProjectToDocx(
       const levelNum = Math.min(4, Math.max(1, Number(token.tag.replace('h', '')))) as 1 | 2 | 3 | 4;
       const inlineToken = tokens[i + 1];
       const isFirstChapter = levelNum === 1 && chapterCount === 0;
+      let combinedSubtitle: string | undefined;
+      let advance = 3;
+
       if (levelNum === 1) {
         popRedundantPageBreak();
         chapterCount += 1;
@@ -1042,6 +1115,24 @@ export async function compileProjectToDocx(
           currentChunk = [];
           chapterChunks.push(currentChunk);
         }
+
+        // If H1 is bare `فصل اول` (no `:`) and immediately followed by a short subtitle paragraph,
+        // keep them together on the same dedicated chapter title page (Alborz Appendix 19).
+        const h1Raw = inlineToken?.content?.trim() ?? '';
+        if (
+          style.editorial.chapterTitleOnSeparatePage &&
+          !h1Raw.includes(':') &&
+          !h1Raw.includes('：') &&
+          /^فصل\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|\d+|[۰-۹]+)$/.test(h1Raw) &&
+          tokens[i + 3]?.type === 'paragraph_open' &&
+          tokens[i + 4]?.type === 'inline'
+        ) {
+          const nextText = tokens[i + 4].content.trim().replace(/^\*\*|\*\*$/g, '').trim();
+          if (nextText.length > 0 && nextText.length <= 75 && !/[.؟!]$/.test(nextText)) {
+            combinedSubtitle = nextText;
+            advance = 6;
+          }
+        }
       }
 
       const headingParas = buildHeadingParagraphs(
@@ -1049,14 +1140,16 @@ export async function compileProjectToDocx(
         inlineToken,
         style,
         footnotesByLabel,
+        mathMap,
         headingCounters,
         isFirstChapter,
-        splitOnOddChapter && levelNum === 1
+        splitOnOddChapter && levelNum === 1,
+        combinedSubtitle
       );
       currentChunk.push(...headingParas);
       lastWasManualPageBreak = Boolean(levelNum === 1 && style.editorial.chapterTitleOnSeparatePage);
       justAfterHeading = true;
-      i += 3;
+      i += advance;
       continue;
     }
 
@@ -1065,8 +1158,9 @@ export async function compileProjectToDocx(
       const inlineText = inlineToken?.content?.trim() ?? '';
       const inlineChildren = inlineToken?.children ?? [];
 
-      if (inlineText.startsWith('$$') && inlineText.endsWith('$$') && inlineText.length > 4) {
-        const expr = inlineText.slice(2, -2).trim();
+      // Standalone Display Math placeholder
+      const mathEntry = mathMap.get(inlineText);
+      if (mathEntry && mathEntry.display) {
         currentChunk.push(
           new Paragraph({
             bidirectional: false,
@@ -1075,7 +1169,7 @@ export async function compileProjectToDocx(
                 ? AlignmentType.LEFT
                 : AlignmentType.CENTER,
             spacing: { before: ptToTwips(12), after: ptToTwips(12) },
-            children: [latexToDocxMath(expr)],
+            children: [latexToDocxMath(mathEntry.expr)],
           })
         );
         lastWasManualPageBreak = false;
@@ -1173,7 +1267,9 @@ export async function compileProjectToDocx(
         }
       }
 
-      const paraIsLatin = isRtl && isPredominantlyLatin(inlineText);
+      // Check Latin-ness on text with math placeholders stripped
+      const textWithoutMathTokens = inlineText.replace(/MDBOOKMATH(?:DISPLAY|INLINE)\d+END/g, '').trim();
+      const paraIsLatin = isRtl && isPredominantlyLatin(textWithoutMathTokens);
       const applyIndent =
         style.body.firstLineIndentMm > 0 && !(style.body.noIndentAfterHeading && justAfterHeading);
 
@@ -1196,6 +1292,7 @@ export async function compileProjectToDocx(
             inlineChildren,
             style,
             footnotesByLabel,
+            mathMap,
             paraIsLatin
               ? {
                   fontFamily: style.fonts.latinFallback || 'Times New Roman',
@@ -1234,7 +1331,7 @@ export async function compileProjectToDocx(
                 isRtl && !bqIsLatin
                   ? { right: { color: '64748B', space: 8, style: BorderStyle.SINGLE, size: 12 } }
                   : { left: { color: '64748B', space: 8, style: BorderStyle.SINGLE, size: 12 } },
-              children: parseInlineRuns(tokens[i].children ?? [], style, footnotesByLabel, {
+              children: parseInlineRuns(tokens[i].children ?? [], style, footnotesByLabel, mathMap, {
                 fontFamily: bqIsLatin ? style.fonts.latinFallback || 'Times New Roman' : undefined,
                 sizePt: Math.max(9.5, style.body.fontSizePt - 0.5),
                 color: '334155',
@@ -1287,6 +1384,7 @@ export async function compileProjectToDocx(
                   tokens[i].children ?? [],
                   style,
                   footnotesByLabel,
+                  mathMap,
                   itemIsLatin
                     ? {
                         fontFamily: style.fonts.latinFallback || 'Times New Roman',
@@ -1439,15 +1537,21 @@ export async function compileProjectToDocx(
                 bidirectional: cellIsLatin ? false : isRtl,
                 alignment: AlignmentType.CENTER,
                 spacing: { line: 240 },
-                children: parseInlineRuns(inlineTok?.children ?? [], style, footnotesByLabel, {
-                  fontFamily: cellIsLatin
-                    ? style.fonts.latinFallback || 'Times New Roman'
-                    : undefined,
-                  sizePt: effectiveTableFontSize,
-                  bold: inHeader,
-                  color: inHeader && tableStyleVariant === 'darkHeader' ? 'FFFFFF' : undefined,
-                  forceLtr: cellIsLatin,
-                }),
+                children: parseInlineRuns(
+                  inlineTok?.children ?? [],
+                  style,
+                  footnotesByLabel,
+                  mathMap,
+                  {
+                    fontFamily: cellIsLatin
+                      ? style.fonts.latinFallback || 'Times New Roman'
+                      : undefined,
+                    sizePt: effectiveTableFontSize,
+                    bold: inHeader,
+                    color: inHeader && tableStyleVariant === 'darkHeader' ? 'FFFFFF' : undefined,
+                    forceLtr: cellIsLatin,
+                  }
+                ),
               }),
             ],
           });
@@ -2232,12 +2336,19 @@ export async function compileProjectToDocx(
           }),
         ],
       }),
-      new Paragraph({
-        bidirectional: isRtl,
-        alignment: mapAlignment(style.body.alignment, isRtl),
-        spacing: { after: ptToTwips(14), line: Math.round(style.body.lineSpacing * 240) },
-        children: createBidiTextRuns(frontMatter.abstract.trim(), style),
-      }),
+      ...frontMatter.abstract
+        .trim()
+        .split(/\r?\n\r?\n/)
+        .filter(Boolean)
+        .map(
+          (para) =>
+            new Paragraph({
+              bidirectional: isRtl,
+              alignment: mapAlignment(style.body.alignment, isRtl),
+              spacing: { after: ptToTwips(10), line: Math.round(style.body.lineSpacing * 240) },
+              children: createBidiTextRuns(para.replace(/\r?\n/g, ' ').trim(), style),
+            })
+        ),
     ];
 
     if (frontMatter.keywords?.trim()) {
@@ -2245,7 +2356,7 @@ export async function compileProjectToDocx(
         new Paragraph({
           bidirectional: isRtl,
           alignment: mapAlignment(style.body.alignment, isRtl),
-          spacing: { before: ptToTwips(14), after: ptToTwips(16) },
+          spacing: { before: ptToTwips(12), after: ptToTwips(16) },
           children: [
             createTextRun(style.language === 'fa' ? 'کلمات کلیدی: ' : 'Keywords: ', style, {
               bold: true,
@@ -2593,19 +2704,26 @@ export async function compileProjectToDocx(
             }),
           ],
         }),
-        new Paragraph({
-          bidirectional: false,
-          alignment: AlignmentType.BOTH,
-          indent: { firstLine: mmToTwips(5) },
-          spacing: { after: ptToTwips(14), line: 340 },
-          children: [
-            createTextRun(thesis.englishAbstract.trim(), style, {
-              fontFamily: enFont,
-              sizePt: 12,
-              forceLtr: true,
-            }),
-          ],
-        })
+        ...thesis.englishAbstract
+          .trim()
+          .split(/\r?\n\r?\n/)
+          .filter(Boolean)
+          .map(
+            (para) =>
+              new Paragraph({
+                bidirectional: false,
+                alignment: AlignmentType.BOTH,
+                indent: { firstLine: mmToTwips(5) },
+                spacing: { after: ptToTwips(10), line: 340 },
+                children: [
+                  createTextRun(para.replace(/\r?\n/g, ' ').trim(), style, {
+                    fontFamily: enFont,
+                    sizePt: 12,
+                    forceLtr: true,
+                  }),
+                ],
+              })
+          )
       );
       if (thesis.englishKeywords?.trim()) {
         enChildren.push(
