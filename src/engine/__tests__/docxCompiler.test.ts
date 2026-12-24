@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates valid OpenXML with mirrorMargins, SEQ captions, auto LOT/LOF, clean BiDi parentheses, and multi-paragraph footnotes', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML with SEQ captions, table footnotes, TOC headers, and Declaration->Abstract->Title English order', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -27,10 +27,20 @@ describe('DOCX compiler OpenXML output', () => {
         'author: عارف اسدی',
         'university: دانشگاه علوم پزشکی البرز',
         'bismillah: true',
+        'declaration: default',
+        'en_declaration: default',
+        'en_title: Synergistic Antibiotic Study',
+        'en_consultant: Dr. Karimi',
         'toc: true',
         'lot: auto',
         'lof: auto',
+        'loc: auto',
         '---',
+        '',
+        ':::english-abstract',
+        'This study evaluates synergistic effects.',
+        'Keywords: Antibiotic, Synergy',
+        ':::',
         '',
         '# فصل اول: مقدمه',
         '',
@@ -40,6 +50,7 @@ describe('DOCX compiler OpenXML output', () => {
         '| نمونه | نتیجه |',
         '|---|---|',
         '| A1 | مثبت |',
+        'پانویس جدول: نتایج بر اساس آزمون استاندارد است.',
         '',
         '[^1]: پاراگراف اول پانوشت آزمایشی.',
         '',
@@ -58,10 +69,18 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toContain('SEQ جدول');
     expect(docXml).toContain('جدول ۱-۱');
     expect(docXml).toContain('نتایج آزمایشگاهی');
+    expect(docXml).toContain('نتایج بر اساس آزمون استاندارد است');
     expect(docXml).toContain('(A4)');
-    // Auto LOT should be emitted (1 table exists), Auto LOF should be omitted (0 figures exist)
+    // TOC / LOT column headers (`عنوان` & `صفحه`)
     expect(docXml).toContain('فهرست جداول');
+    expect(docXml).toContain('صفحه');
+    // Auto LOF & LOC omitted when 0 figures/charts exist
     expect(docXml).not.toContain('فهرست شکل‌ها');
+    expect(docXml).not.toContain('فهرست نمودارها');
+    // English back-matter order: Declaration MUST appear before Abstract, and Consultant(s) used
+    expect(docXml!.indexOf('Declaration')).toBeGreaterThan(-1);
+    expect(docXml!.indexOf('Abstract:')).toBeGreaterThan(docXml!.indexOf('Declaration'));
+    expect(docXml).toContain('Consultant(s):');
     // Ensure no visible Unicode isolate markers or broken \u200F( leak into Word
     expect(docXml).not.toContain('\u2066');
     expect(docXml).not.toContain('\u2069');
