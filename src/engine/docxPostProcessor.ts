@@ -70,6 +70,58 @@ function fixPersianOmmlRuns(documentXml: string): string {
 }
 
 /**
+ * Because docx.js omits `<w:bidi/>` when `bidirectional: false`, standalone equation
+ * paragraphs inherit `<w:bidi/>` from `docDefaults` in RTL documents. Explicitly inject
+ * `<w:bidi w:val="0"/>`, consistent alignment, and zero indentation on standalone `<m:oMath>`
+ * paragraphs so consecutive equations align identically.
+ */
+function fixStandaloneMathParagraphs(documentXml: string, style: BookStyleConfig): string {
+  const targetJc = style.editorial.mathAlignment === 'left' ? 'left' : 'center';
+  return documentXml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (paraXml) => {
+    if (!paraXml.includes('<m:oMath')) return paraXml;
+    // Skip paragraphs that also contain prose text runs outside <m:oMath>
+    const withoutMath = paraXml.replace(/<m:oMath[\s\S]*?<\/m:oMath>/g, '');
+    if (/<w:t\b/.test(withoutMath)) return paraXml;
+
+    if (paraXml.includes('<w:pPr>')) {
+      return paraXml.replace(/<w:pPr>([\s\S]*?)<\/w:pPr>/, (_m, pPrInner: string) => {
+        let cleaned = pPrInner
+          .replace(/<w:bidi\b[^>]*\/>/g, '')
+          .replace(/<w:jc\b[^>]*\/>/g, '')
+          .replace(/<w:ind\b[^>]*\/>/g, '');
+        cleaned += `<w:bidi w:val="0"/><w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="${targetJc}"/>`;
+        return `<w:pPr>${cleaned}</w:pPr>`;
+      });
+    }
+    return paraXml.replace(
+      /(<w:p\b[^>]*>)/,
+      `$1<w:pPr><w:bidi w:val="0"/><w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="${targetJc}"/></w:pPr>`
+    );
+  });
+}
+
+/**
+ * Converts `<w:fldSimple w:instr="TOC ...">` (used for List of Tables / Figures / Charts)
+ * into a proper Word complex field (`w:fldChar` begin / `w:instrText` / separate / end)
+ * so Microsoft Word populates multi-paragraph RTL `TableofFigures` entries cleanly.
+ */
+function upgradeSimpleTocFieldsToComplex(documentXml: string, style: BookStyleConfig): string {
+  const isRtl = style.direction === 'rtl';
+  return documentXml.replace(
+    /<w:fldSimple\b[^>]*w:instr="(TOC [^"]*)"[^>]*>[\s\S]*?<\/w:fldSimple>/g,
+    (_full, instr: string) => {
+      const rPr = isRtl ? '<w:rPr><w:rtl/></w:rPr>' : '';
+      return (
+        `<w:r>${rPr}<w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>` +
+        `<w:r>${rPr}<w:instrText xml:space="preserve"> ${instr} </w:instrText></w:r>` +
+        `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>` +
+        `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`
+      );
+    }
+  );
+}
+
+/**
  * Styles the inner `<w:r>` inside `<w:fldSimple w:instr="SEQ ...">` so the SEQ number
  * matches the exact caption font, size, bold weight, black color, and RTL direction
  * of the surrounding caption prefix (`جدول ۴-۱`).
@@ -99,9 +151,6 @@ function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string 
   );
 }
 
-/**
- * Upserts (replaces if present, appends if missing) a paragraph style definition in `word/styles.xml`.
- */
 function upsertStyleDef(stylesXml: string, styleId: string, styleXml: string): string {
   const existingRegex = new RegExp(
     `<w:style\\b[^>]*w:styleId="${styleId}"[^>]*>[\\s\\S]*?<\\/w:style>`,
@@ -116,14 +165,6 @@ function upsertStyleDef(stylesXml: string, styleId: string, styleXml: string): s
   return stylesXml;
 }
 
-/**
- * Injects/updates:
- * 1. RTL `<w:bidi/>` TOC1, TOC2, TOC3, and TableofFigures styles with right-aligned dotted
- *    tab leaders so Word renders TOC, List of Tables, List of Figures, and List of Charts RTL.
- * 2. Proper `Caption` style with exact caption font/size/bold/black/RTL so F9 field updates
- *    keep both chapter number and SEQ number identical in size.
- * 3. Black color (`#000000`) on `Heading1`..`Heading4` when no custom colorHex is configured.
- */
 function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
   let out = stylesXml;
   const isRtl = style.direction === 'rtl';
@@ -138,7 +179,21 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
   const bodyHalfPt = Math.round(style.body.fontSizePt * 2);
   const capHalfPt = Math.round(style.captionFontSizePt * 2);
 
-  // 1. Force Heading1..Heading4 default colors to black (unless preset explicitly specifies colorHex)
+  // 1. Ensure Normal style has <w:bidi w:val="1"/> in RTL documents
+  if (isRtl) {
+    out = out.replace(
+      /(<w:style\b[^>]*w:styleId="Normal"[^>]*>)([\s\S]*?)(<\/w:style>)/,
+      (full, open: string, inner: string, close: string) => {
+        if (inner.includes('<w:bidi')) return full;
+        if (inner.includes('<w:pPr>')) {
+          return `${open}${inner.replace('<w:pPr>', '<w:pPr><w:bidi w:val="1"/>')}${close}`;
+        }
+        return `${open}${inner}<w:pPr><w:bidi w:val="1"/></w:pPr>${close}`;
+      }
+    );
+  }
+
+  // 2. Force Heading1..Heading4 default colors to black (unless preset explicitly specifies colorHex)
   (['h1', 'h2', 'h3', 'h4'] as const).forEach((key, idx) => {
     const hId = `Heading${idx + 1}`;
     const targetColor = (style.headings[key].colorHex || '000000').replace(/^#/, '');
@@ -154,14 +209,14 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     });
   });
 
-  // 2. Upsert Caption style so SEQ fields inherit exact caption size/bold/black/RTL
+  // 3. Upsert Caption style so SEQ fields inherit exact caption size/bold/black/RTL
   const captionStyleXml =
     `<w:style w:type="paragraph" w:styleId="Caption">` +
     `<w:name w:val="caption"/>` +
     `<w:basedOn w:val="Normal"/>` +
     `<w:next w:val="Normal"/>` +
     `<w:pPr>` +
-    (isRtl ? '<w:bidi/>' : '') +
+    (isRtl ? '<w:bidi w:val="1"/>' : '') +
     `<w:jc w:val="center"/>` +
     `</w:pPr>` +
     `<w:rPr>` +
@@ -169,12 +224,12 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     `<w:b/><w:bCs/>` +
     `<w:color w:val="000000"/>` +
     `<w:sz w:val="${capHalfPt}"/><w:szCs w:val="${capHalfPt}"/>` +
-    (isRtl ? '<w:rtl/>' : '') +
+    (isRtl ? '<w:rtl/><w:lang w:val="en-US" w:bidi="fa-IR"/>' : '') +
     `</w:rPr>` +
     `</w:style>`;
   out = upsertStyleDef(out, 'Caption', captionStyleXml);
 
-  // 3. Upsert RTL TOC1/TOC2/TOC3 and TableofFigures styles
+  // 4. Upsert RTL TOC1/TOC2/TOC3 and TableofFigures styles
   if (isRtl) {
     const tocStyleDefs = [
       { id: 'TOC1', name: 'toc 1', indent: 0, font: headingFont, size: Math.min(28, bodyHalfPt), bold: true },
@@ -191,16 +246,17 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
         `<w:next w:val="Normal"/>` +
         `<w:pPr>` +
         `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${contentWidthTwips}"/></w:tabs>` +
-        `<w:bidi/>` +
+        `<w:bidi w:val="1"/>` +
         `<w:spacing w:after="60" w:line="276" w:lineRule="auto"/>` +
         (def.indent > 0 ? `<w:ind w:right="${def.indent}"/>` : '') +
+        `<w:jc w:val="start"/>` +
         `</w:pPr>` +
         `<w:rPr>` +
         `<w:rFonts w:ascii="${def.font}" w:hAnsi="${def.font}" w:eastAsia="${def.font}" w:cs="${def.font}"/>` +
         (def.bold ? '<w:b/><w:bCs/>' : '') +
         `<w:color w:val="000000"/>` +
         `<w:sz w:val="${def.size}"/><w:szCs w:val="${def.size}"/>` +
-        `<w:rtl/>` +
+        `<w:rtl/><w:lang w:val="en-US" w:bidi="fa-IR"/>` +
         `</w:rPr>` +
         `</w:style>`;
       out = upsertStyleDef(out, def.id, xml);
@@ -255,12 +311,18 @@ export async function postProcessDocxBlob(
     zip.file('word/settings.xml', settingsXml);
   }
 
-  // 2. Fix Persian text inside OMML math runs (`<m:r>`) & style SEQ field runs
+  // 2. Post-process word/document.xml (Persian OMML, standalone math LTR/alignment, complex TOC \c, SEQ run styling)
   const docFile = zip.file('word/document.xml');
   if (docFile) {
     let docXml = await docFile.async('string');
     if (docXml.includes('<m:r>')) {
       docXml = fixPersianOmmlRuns(docXml);
+    }
+    if (docXml.includes('<m:oMath')) {
+      docXml = fixStandaloneMathParagraphs(docXml, style);
+    }
+    if (docXml.includes('w:instr="TOC ')) {
+      docXml = upgradeSimpleTocFieldsToComplex(docXml, style);
     }
     if (docXml.includes('w:instr="SEQ ')) {
       docXml = styleSeqFieldRuns(docXml, style);
@@ -268,7 +330,7 @@ export async function postProcessDocxBlob(
     zip.file('word/document.xml', docXml);
   }
 
-  // 3. Inject/update RTL TOC, TableofFigures, Caption, and black Heading styles
+  // 3. Inject/update RTL TOC, TableofFigures, Caption, Normal, and black Heading styles
   const stylesFile = zip.file('word/styles.xml');
   if (stylesFile && !referenceTemplate?.buffer) {
     const stylesXml = await stylesFile.async('string');
