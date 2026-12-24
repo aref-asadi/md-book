@@ -472,6 +472,8 @@ const CHART_CAPTION_PREFIX_RE =
   /^نمودار\s*[.\-–:：]?\s*[۰-۹0-9]+(?:[-–−\u2011.٫/\s]+[۰-۹0-9]+)?\s*[:：.\-–−\u2011]?\s*(.+)$/;
 const PART_DIVIDER_RE =
   /^[•·.\s]*بخش\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|[۰-۹0-9]+)[•·.\s]*$/;
+const BARE_CHAPTER_RE =
+  /^فصل\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|سیزدهم|چهاردهم|پانزدهم|شانزدهم|هفدهم|هجدهم|نوزدهم|بیستم|\d+|[۰-۹]+)$/;
 
 function emitBodyItems(
   items: RawDocItem[],
@@ -493,7 +495,6 @@ function emitBodyItems(
       continue;
     }
 
-    // Book part divider: `• بخش اول •` followed by short part title -> `:::part`
     if (
       !isThesis &&
       (it.kind === 'heading' || it.kind === 'paragraph') &&
@@ -557,15 +558,16 @@ function emitBodyItems(
           : stripLeadingHeadingNumber(plain)
         : it.text.replace(/^\*\*(.+)\*\*$/, '$1').trim();
 
+      // Combine bare `فصل اول` + immediate short subtitle paragraph for both thesis and books
       if (
-        isThesis &&
-        lvl === 1 &&
-        /^فصل\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|\d+|[۰-۹]+)$/.test(cleanTitle) &&
-        items[i + 1]?.kind === 'paragraph' &&
+        (lvl === 1 || lvl === 2) &&
+        BARE_CHAPTER_RE.test(cleanTitle) &&
+        (items[i + 1]?.kind === 'paragraph' || items[i + 1]?.kind === 'heading') &&
+        plainTexts[i + 1].length > 0 &&
         plainTexts[i + 1].length <= 75 &&
         !/[.؟!]$/.test(plainTexts[i + 1])
       ) {
-        blocks.push(`# ${cleanTitle}: ${plainTexts[i + 1]}`);
+        blocks.push(`${'#'.repeat(lvl)} ${cleanTitle}: ${plainTexts[i + 1]}`);
         i += 1;
       } else {
         blocks.push(`${'#'.repeat(lvl)} ${cleanTitle}`);
@@ -903,13 +905,6 @@ function structureImportedThesis(items: RawDocItem[]): string | null {
   return blocks.join('\n\n') + '\n';
 }
 
-/**
- * Post-processes imported Word books (especially PubLab / StartupLab editorial books):
- * - Extracts leading full-page cover image into `cover_image` + `cover_full_image: true`
- * - Removes stale Word `فهرست مطالب` pages and moves colophon lines (emails, editor, website,
- *   Telegram handle) into `:::colophon` so they render cleanly at the bottom of the live TOC
- * - Preserves `:::part` dividers cleanly
- */
 function structureImportedBook(items: RawDocItem[], fileName: string): string | null {
   const plainTexts = items.map((it) => stripMdFormatting(it.text));
   const scanLimit = Math.min(items.length, 45);
@@ -930,7 +925,6 @@ function structureImportedBook(items: RawDocItem[], fileName: string): string | 
 
   if (!hasLeadingCoverImage && oldTocIdx === -1) return null;
 
-  // Find where actual book body starts (first real H1 after the old TOC or after cover image)
   let bodyStartIdx = hasLeadingCoverImage ? firstNonBreakIdx + 1 : 0;
   const colophonLines: string[] = [];
 
@@ -941,7 +935,6 @@ function structureImportedBook(items: RawDocItem[], fileName: string): string | 
       const it = items[k];
       const plain = plainTexts[k];
       if (it.kind === 'heading' && (it.level ?? 2) === 1 && !/^فهرست\s+مطالب/.test(plain)) {
-        // Real body heading (e.g., پیشگفتار, مقدمه, بخش اول, فصل اول)
         foundBody = k;
         break;
       }
@@ -1086,8 +1079,6 @@ export async function importDocxToMarkdown(file: File): Promise<DocxImportResult
       items.push({ kind: 'pagebreak', text: '' });
     }
 
-    // Only treat same-paragraph text as image alt if it's short (<= 120 chars);
-    // never truncate a full body paragraph anchored to a floating image into a bogus figure caption!
     for (const imgPath of imagePaths) {
       const cleanInline = stripMdFormatting(text);
       const alt = cleanInline && cleanInline.length <= 120 ? cleanInline : '';

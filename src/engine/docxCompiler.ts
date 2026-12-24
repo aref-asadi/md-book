@@ -58,6 +58,9 @@ const ptToTwips = (pt: number): number => Math.round(pt * 20);
 const ptToHalfPoints = (pt: number): number => Math.round(pt * 2);
 const mmToPixels96Dpi = (mm: number): number => Math.round((mm / 25.4) * 96);
 
+const BARE_CHAPTER_RE =
+  /^فصل\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|سیزدهم|چهاردهم|پانزدهم|شانزدهم|هفدهم|هجدهم|نوزدهم|بیستم|\d+|[۰-۹]+)$/;
+
 const NO_BORDERS = {
   top: { style: BorderStyle.NONE, size: 0, color: 'auto' },
   bottom: { style: BorderStyle.NONE, size: 0, color: 'auto' },
@@ -214,9 +217,9 @@ function createBidiTextRuns(
     return [createTextRun(text, style, opts)];
   }
 
-  // Keep emails (`aref@startuplab.site`), `@handles`, URLs, and `&` acronyms (`AT&T`, `R&D`) intact as LTR runs
+  // Keep emails (`aref@startuplab.site`), `@handles`, URLs, `&` (`AT&T`), and apostrophes (`Can't`, `Man's`) intact as LTR runs
   const segments = text.split(
-    /(@?[A-Za-z][A-Za-z0-9._:/+@&-]*(?:\s+[A-Za-z0-9._:/+@&-]+)*)/g
+    /(@?[A-Za-z][A-Za-z0-9._:/+@&'\u2019-]*(?:\s+[A-Za-z0-9._:/+@&'\u2019-]+)*)/g
   );
   const runs: TextRun[] = [];
   const latinSizePt =
@@ -511,11 +514,13 @@ function buildHeadingParagraphs(
   }
 
   const rawText = inlineToken?.content?.trim() ?? '';
+  const isBookChapterH2 =
+    level === 2 && !style.editorial.chapterTitleOnSeparatePage && BARE_CHAPTER_RE.test(rawText);
   const shouldBreak =
     !suppressPageBreak &&
     (level === 1
       ? (spec.pageBreakBefore || style.editorial.chapterStartsOnNewPage) && !isFirstChapter
-      : spec.pageBreakBefore);
+      : spec.pageBreakBefore || isBookChapterH2);
 
   if (level === 1 && style.editorial.chapterTitleOnSeparatePage) {
     const colonIdx = rawText.search(/[:：]/);
@@ -576,6 +581,49 @@ function buildHeadingParagraphs(
         }),
       }),
       new Paragraph({ children: [new PageBreak()] }),
+    ];
+  }
+
+  // Book chapter heading with combined subtitle (`فصل اول` + line break + `مقدمه‌ای بر پارادوکس رفاه`)
+  // keeps both lines in the same Heading paragraph so Word's TOC shows the full chapter title.
+  if (combinedChapterSubtitle && (level === 1 || level === 2)) {
+    return [
+      new Paragraph({
+        heading: headingEnum,
+        bidirectional: isRtl,
+        alignment: mapAlignment(spec.alignment, isRtl),
+        pageBreakBefore: shouldBreak,
+        keepNext: spec.keepNext,
+        keepLines: spec.keepLines,
+        spacing: {
+          before: ptToTwips(spec.spaceBeforePt),
+          after: ptToTwips(spec.spaceAfterPt),
+          line: Math.round(style.body.lineSpacing * 240),
+        },
+        children: [
+          ...parseInlineRuns(inlineToken?.children ?? [], style, footnotesByLabel, mathMap, {
+            fontFamily: style.fonts.heading,
+            sizePt: spec.fontSizePt,
+            bold: spec.bold,
+            italics: spec.italic,
+            color: headingColor,
+          }),
+          createTextRun(': ', style, {
+            fontFamily: style.fonts.heading,
+            sizePt: spec.fontSizePt,
+            bold: spec.bold,
+            color: headingColor,
+          }),
+          new TextRun({ break: 1 }),
+          ...createBidiTextRuns(combinedChapterSubtitle.trim(), style, {
+            fontFamily: style.fonts.heading,
+            sizePt: Math.max(14, spec.fontSizePt - 2),
+            bold: spec.bold,
+            italics: spec.italic,
+            color: headingColor,
+          }),
+        ],
+      }),
     ];
   }
 
@@ -930,35 +978,35 @@ export async function compileProjectToDocx(
         const blk = editorialBlocks.get(blockMatch[1])!;
         if (blk.kind === 'part') {
           popRedundantPageBreak();
+          const partLabel = blk.title || (style.language === 'fa' ? 'بخش' : 'Part');
+          // Strip leading `#` if user wrote `# عنوان بخش` inside `:::part`
+          const cleanPartBody = blk.body.replace(/^#+\s*/m, '').trim();
           currentChunk.push(
             new Paragraph({
+              heading: HeadingLevel.HEADING_1,
               bidirectional: isRtl,
               alignment: AlignmentType.CENTER,
               pageBreakBefore: true,
-              spacing: { before: ptToTwips(160), after: ptToTwips(14) },
+              spacing: { before: ptToTwips(160), after: ptToTwips(24), line: 360 },
               children: [
-                createTextRun(
-                  `• ${blk.title || (style.language === 'fa' ? 'بخش' : 'Part')} •`,
-                  style,
-                  {
-                    fontFamily: style.fonts.heading,
-                    sizePt: Math.max(14, style.headings.h2.fontSizePt),
-                    bold: true,
-                    color: '475569',
-                  }
-                ),
+                createTextRun(`• ${partLabel} •`, style, {
+                  fontFamily: style.fonts.heading,
+                  sizePt: Math.max(14, style.headings.h2.fontSizePt),
+                  bold: true,
+                  color: '475569',
+                }),
+                ...(cleanPartBody
+                  ? [
+                      new TextRun({ break: 1 }),
+                      ...createBidiTextRuns(cleanPartBody, style, {
+                        fontFamily: style.fonts.heading,
+                        sizePt: style.headings.h1.fontSizePt + 4,
+                        bold: true,
+                        color: '000000',
+                      }),
+                    ]
+                  : []),
               ],
-            }),
-            new Paragraph({
-              bidirectional: isRtl,
-              alignment: AlignmentType.CENTER,
-              spacing: { after: ptToTwips(24) },
-              children: createBidiTextRuns(blk.body, style, {
-                fontFamily: style.fonts.heading,
-                sizePt: style.headings.h1.fontSizePt + 4,
-                bold: true,
-                color: '000000',
-              }),
             })
           );
           pushManualPageBreak();
@@ -1100,6 +1148,7 @@ export async function compileProjectToDocx(
     if (token.type === 'heading_open') {
       const levelNum = Math.min(4, Math.max(1, Number(token.tag.replace('h', '')))) as 1 | 2 | 3 | 4;
       const inlineToken = tokens[i + 1];
+      const hRaw = inlineToken?.content?.trim() ?? '';
       const isFirstChapter = levelNum === 1 && chapterCount === 0;
       let combinedSubtitle: string | undefined;
       let advance = 3;
@@ -1114,21 +1163,24 @@ export async function compileProjectToDocx(
           currentChunk = [];
           chapterChunks.push(currentChunk);
         }
+      } else if (levelNum === 2 && BARE_CHAPTER_RE.test(hRaw)) {
+        popRedundantPageBreak();
+      }
 
-        const h1Raw = inlineToken?.content?.trim() ?? '';
-        if (
-          style.editorial.chapterTitleOnSeparatePage &&
-          !h1Raw.includes(':') &&
-          !h1Raw.includes('：') &&
-          /^فصل\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|\d+|[۰-۹]+)$/.test(h1Raw) &&
-          tokens[i + 3]?.type === 'paragraph_open' &&
-          tokens[i + 4]?.type === 'inline'
-        ) {
-          const nextText = tokens[i + 4].content.trim().replace(/^\*\*|\*\*$/g, '').trim();
-          if (nextText.length > 0 && nextText.length <= 75 && !/[.؟!]$/.test(nextText)) {
-            combinedSubtitle = nextText;
-            advance = 6;
-          }
+      // Combine bare `فصل اول` (H1 or H2) with immediate short subtitle paragraph so both
+      // the visual opener and the Word Table of Contents display the complete chapter title.
+      if (
+        (levelNum === 1 || levelNum === 2) &&
+        !hRaw.includes(':') &&
+        !hRaw.includes('：') &&
+        BARE_CHAPTER_RE.test(hRaw) &&
+        tokens[i + 3]?.type === 'paragraph_open' &&
+        tokens[i + 4]?.type === 'inline'
+      ) {
+        const nextText = tokens[i + 4].content.trim().replace(/^\*\*|\*\*$/g, '').trim();
+        if (nextText.length > 0 && nextText.length <= 75 && !/[.؟!]$/.test(nextText)) {
+          combinedSubtitle = nextText;
+          advance = 6;
         }
       }
 
