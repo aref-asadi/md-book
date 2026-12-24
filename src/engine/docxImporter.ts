@@ -238,7 +238,13 @@ function extractInlineTextFromParagraph(
       const el = node as Element;
       const ln = el.localName || el.nodeName.split(':').pop();
 
-      if (ln === 'hyperlink' || ln === 'smartTag' || ln === 'sdt' || ln === 'sdtContent') {
+      if (
+        ln === 'hyperlink' ||
+        ln === 'smartTag' ||
+        ln === 'sdt' ||
+        ln === 'sdtContent' ||
+        ln === 'fldSimple'
+      ) {
         walkNode(el);
         continue;
       }
@@ -270,6 +276,8 @@ function extractInlineTextFromParagraph(
 
         if (cln === 't') {
           runText += cEl.textContent || '';
+        } else if (cln === 'noBreakHyphen') {
+          runText += '-';
         } else if (cln === 'tab') {
           runText += ' ';
         } else if (cln === 'br') {
@@ -436,7 +444,12 @@ function convertTableToMarkdown(
 }
 
 function stripMdFormatting(text: string): string {
-  return text.replace(/[*_`]/g, '').trim();
+  return text
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[*_`]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 function stripLeadingHeadingNumber(text: string): string {
@@ -452,13 +465,19 @@ interface RawDocItem {
 }
 
 const TABLE_CAPTION_PREFIX_RE =
-  /^جدول\s+[۰-۹0-9]+(?:[-–.٫\s][۰-۹0-9]+)?\s*[:：.\-]?\s*(.*)$/;
+  /^جدول\s*[.\-–:：]?\s*[۰-۹0-9]+(?:[-–−\u2011.٫/\s]+[۰-۹0-9]+)?\s*[:：.\-–−\u2011]?\s*(.*)$/;
 const FIGURE_CAPTION_PREFIX_RE =
-  /^شکل\s+[۰-۹0-9]+(?:[-–.٫\s][۰-۹0-9]+)?\s*[:：.\-]?\s*(.+)$/;
+  /^شکل\s*[.\-–:：]?\s*[۰-۹0-9]+(?:[-–−\u2011.٫/\s]+[۰-۹0-9]+)?\s*[:：.\-–−\u2011]?\s*(.+)$/;
 const CHART_CAPTION_PREFIX_RE =
-  /^نمودار\s+[۰-۹0-9]+(?:[-–.٫\s][۰-۹0-9]+)?\s*[:：.\-]?\s*(.+)$/;
+  /^نمودار\s*[.\-–:：]?\s*[۰-۹0-9]+(?:[-–−\u2011.٫/\s]+[۰-۹0-9]+)?\s*[:：.\-–−\u2011]?\s*(.+)$/;
 
-function emitBodyItems(items: RawDocItem[], plainTexts: string[], startIdx: number, endIdx: number, isThesis: boolean): string[] {
+function emitBodyItems(
+  items: RawDocItem[],
+  plainTexts: string[],
+  startIdx: number,
+  endIdx: number,
+  isThesis: boolean
+): string[] {
   const blocks: string[] = [];
 
   for (let i = startIdx; i < endIdx; i++) {
@@ -472,10 +491,12 @@ function emitBodyItems(items: RawDocItem[], plainTexts: string[], startIdx: numb
       continue;
     }
 
-    // Merge `جدول X-Y <title>` directly before a table into `جدول: <title>`
+    // Look ahead past any single pagebreak to see if a table immediately follows this caption
+    const nextItem = items[i + 1];
+    const nextNonBreak = nextItem?.kind === 'pagebreak' ? items[i + 2] : nextItem;
     if (
-      it.kind === 'paragraph' &&
-      items[i + 1]?.kind === 'table' &&
+      (it.kind === 'paragraph' || it.kind === 'heading' || it.kind === 'list') &&
+      nextNonBreak?.kind === 'table' &&
       TABLE_CAPTION_PREFIX_RE.test(plain)
     ) {
       const m = plain.match(TABLE_CAPTION_PREFIX_RE);
@@ -496,14 +517,14 @@ function emitBodyItems(items: RawDocItem[], plainTexts: string[], startIdx: numb
         blocks.push(`![${figMatch[1].trim()}](${it.imagePath})`);
         i += 1;
       } else {
-        // Strip duplicate `شکل X-Y` prefix if alt already had it
-        const selfFig = it.text.match(FIGURE_CAPTION_PREFIX_RE);
-        const selfChart = it.text.match(CHART_CAPTION_PREFIX_RE);
+        const cleanSelf = stripMdFormatting(it.text);
+        const selfChart = cleanSelf.match(CHART_CAPTION_PREFIX_RE);
+        const selfFig = cleanSelf.match(FIGURE_CAPTION_PREFIX_RE);
         const cleanAlt = selfChart
           ? `نمودار: ${selfChart[1].trim()}`
           : selfFig
             ? selfFig[1].trim()
-            : it.text;
+            : cleanSelf;
         blocks.push(`![${cleanAlt}](${it.imagePath})`);
       }
       continue;
@@ -513,8 +534,8 @@ function emitBodyItems(items: RawDocItem[], plainTexts: string[], startIdx: numb
       const lvl = it.level ?? 2;
       const cleanTitle = isThesis
         ? lvl === 1
-          ? stripMdFormatting(it.text).replace(/^[۰-۹0-9]+[.\s-]+(?=فصل)/, '')
-          : stripLeadingHeadingNumber(stripMdFormatting(it.text))
+          ? plain.replace(/^[۰-۹0-9]+[.\s-]+(?=فصل)/, '')
+          : stripLeadingHeadingNumber(plain)
         : it.text.replace(/^\*\*(.+)\*\*$/, '$1').trim();
 
       if (
@@ -549,20 +570,14 @@ function emitBodyItems(items: RawDocItem[], plainTexts: string[], startIdx: numb
   return blocks;
 }
 
-/**
- * Post-processes imported Word items into clean Markdown-First structure when a Persian
- * academic thesis is detected.
- */
 function structureImportedThesis(items: RawDocItem[]): string | null {
   const plainTexts = items.map((it) => stripMdFormatting(it.text));
   const chapter1Re = /^(?:[۰-۹0-9]+[.\s-]*)?فصل\s+اول(?:\s|$|[:：])/;
 
-  // Prefer the actual Heading 1 for Chapter 1 (automatically skipping old Word TOC paragraphs)
   let chapter1Idx = items.findIndex(
     (it, idx) => idx > 5 && it.kind === 'heading' && chapter1Re.test(plainTexts[idx])
   );
   if (chapter1Idx === -1) {
-    // Fallback: pick the LAST matching paragraph (after any TOC entry)
     for (let idx = items.length - 1; idx > 5; idx--) {
       if (items[idx].kind === 'paragraph' && chapter1Re.test(plainTexts[idx])) {
         chapter1Idx = idx;
@@ -633,7 +648,7 @@ function structureImportedThesis(items: RawDocItem[]): string | null {
       fmSection = 'dedication';
       continue;
     }
-    if (/^(?:سپاسگزاری|سپاس\s+بیکران|تقدیر\s+و\s+تشکر)/.test(plain)) {
+    if (/^(?:سپاسگزاری|سپاس\s+بیکران|سپاس\s+بی‌?کران|تقدیر\s+و\s+تشکر)/.test(plain)) {
       fmSection = 'acknowledgements';
       continue;
     }
@@ -675,13 +690,19 @@ function structureImportedThesis(items: RawDocItem[]): string | null {
 
     if (
       (fmSection === 'declaration' || fmSection === 'copyright') &&
-      /^(?:امضای\s+دان|نام\s+و\s+نام\s+خانوادگی\s+دانشجو|امضاء\s+و\s+تاریخ|تاریخ$)/.test(plain)
+      (/^(?:امضای\s+دان|نام\s+و\s+نام\s+خانوادگی\s+دانشجو|امضاء\s+و\s+تاریخ|تاریخ\s*[:：]?$)/.test(
+        plain
+      ) ||
+        /^(?:فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی|بهمن|اسفند)\s+[۰-۹0-9]{4}$/.test(
+          plain
+        ))
     ) {
       continue;
     }
 
+    // Use clean plain text for front-matter blocks so raw `**` markers never leak into Word
     if (plain) {
-      sectionBuffers[fmSection]?.push(it.text);
+      sectionBuffers[fmSection]?.push(plain);
     }
   }
 
