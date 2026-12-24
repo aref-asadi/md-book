@@ -79,7 +79,6 @@ function fixStandaloneMathParagraphs(documentXml: string, style: BookStyleConfig
   const targetJc = style.editorial.mathAlignment === 'left' ? 'left' : 'center';
   return documentXml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (paraXml) => {
     if (!paraXml.includes('<m:oMath')) return paraXml;
-    // Skip paragraphs that also contain prose text runs outside <m:oMath>
     const withoutMath = paraXml.replace(/<m:oMath[\s\S]*?<\/m:oMath>/g, '');
     if (/<w:t\b/.test(withoutMath)) return paraXml;
 
@@ -101,14 +100,15 @@ function fixStandaloneMathParagraphs(documentXml: string, style: BookStyleConfig
 }
 
 /**
- * Converts `<w:fldSimple w:instr="TOC ...">` (used for List of Tables / Figures / Charts)
- * into a proper Word complex field (`w:fldChar` begin / `w:instrText` / separate / end)
- * so Microsoft Word populates multi-paragraph RTL `TableofFigures` entries cleanly.
+ * Converts `<w:fldSimple w:instr="TOC ..."/>` (self-closing or paired, used for List of
+ * Tables / Figures / Charts) into a proper Word complex field (`w:fldChar` begin /
+ * `w:instrText` / separate / end) so Microsoft Word populates multi-paragraph RTL
+ * `TableofFigures` entries cleanly without eating following XML nodes.
  */
 function upgradeSimpleTocFieldsToComplex(documentXml: string, style: BookStyleConfig): string {
   const isRtl = style.direction === 'rtl';
   return documentXml.replace(
-    /<w:fldSimple\b[^>]*w:instr="(TOC [^"]*)"[^>]*>[\s\S]*?<\/w:fldSimple>/g,
+    /<w:fldSimple\b(?:(?!\/?>)[^>])*w:instr="(TOC [^"]*)"(?:(?!\/?>)[^>])*(?:\/>|>[\s\S]*?<\/w:fldSimple>)/g,
     (_full, instr: string) => {
       const rPr = isRtl ? '<w:rPr><w:rtl/></w:rPr>' : '';
       return (
@@ -140,7 +140,7 @@ function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string 
     `</w:rPr>`;
 
   return documentXml.replace(
-    /(<w:fldSimple\b[^>]*w:instr="SEQ [^"]*"[^>]*>)([\s\S]*?)(<\/w:fldSimple>)/g,
+    /(<w:fldSimple\b(?:(?!\/?>)[^>])*w:instr="SEQ [^"]*"(?:(?!\/?>)[^>])*>)([\s\S]*?)(<\/w:fldSimple>)/g,
     (_full, openTag: string, inner: string, closeTag: string) => {
       const styledInner = inner.replace(/<w:r>([\s\S]*?)<\/w:r>/g, (rFull, rInner: string) => {
         if (rInner.includes('<w:rPr>')) return rFull;

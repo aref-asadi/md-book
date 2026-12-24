@@ -5,7 +5,7 @@ import { getPresetById } from '../../presets';
 import type { BookProject } from '../../types/book';
 
 describe('DOCX compiler OpenXML output', () => {
-  it('generates Alborz Dey 1402 compliant OpenXML with black headings, uniform SEQ caption sizing, complex RTL TableofFigures, explicit bidi=0 math alignment, and Declaration->Abstract->Title order', async () => {
+  it('generates Alborz Dey 1402 compliant OpenXML without eating Chapter 1 or LOF when upgrading self-closing TOC \\c fields', async () => {
     const thesisPreset = getPresetById('academic-alborz-thesis');
     const project: BookProject = {
       id: 'test-thesis',
@@ -32,8 +32,8 @@ describe('DOCX compiler OpenXML output', () => {
         'en_title: Synergistic Antibiotic Study',
         'en_consultant: Dr. Karimi',
         'toc: true',
-        'lot: auto',
-        'lof: auto',
+        'lot: always',
+        'lof: always',
         'loc: auto',
         '---',
         '',
@@ -79,6 +79,12 @@ describe('DOCX compiler OpenXML output', () => {
     const footnotesXml = await zip.file('word/footnotes.xml')?.async('string');
 
     expect(docXml).toBeTruthy();
+    // Critical regression check: Chapter 1, Intro, LOT, and LOF must ALL survive self-closing TOC \c upgrade!
+    expect(docXml).toContain('فهرست جداول');
+    expect(docXml).toContain('فهرست شکل‌ها');
+    expect(docXml).toContain('فصل اول');
+    expect(docXml).toContain('کلیات و بیان مسئله');
+    expect(docXml).toContain('مقدمه');
     expect(docXml).toContain('SEQ جدول');
     expect(docXml).toContain('۱-\u200F');
     expect(docXml).toContain('جدول ۱-۱');
@@ -88,9 +94,10 @@ describe('DOCX compiler OpenXML output', () => {
     expect(docXml).toMatch(/<w:fldSimple[^>]*w:instr="SEQ جدول[^"]*"[^>]*><w:r><w:rPr>[\s\S]*?<w:sz w:val="24"\/>/);
     // All headings explicitly black (#000000)
     expect(docXml).toContain('<w:color w:val="000000"/>');
-    // LOT uses TableofFigures style + upgraded complex fldChar TOC field
+    // LOT & LOF use TableofFigures style + upgraded complex fldChar TOC fields
     expect(docXml).toContain('<w:pStyle w:val="TableofFigures"/>');
     expect(docXml).toContain('TOC \\h \\z \\c &quot;جدول&quot;');
+    expect(docXml).toContain('TOC \\h \\z \\c &quot;شکل&quot;');
     expect(docXml).toContain('w:fldCharType="begin" w:dirty="true"');
     // Standalone math paragraphs explicitly set <w:bidi w:val="0"/> and left alignment
     expect(docXml).toContain('<w:bidi w:val="0"/><w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="left"/>');
@@ -108,8 +115,7 @@ describe('DOCX compiler OpenXML output', () => {
     expect(stylesXml).toContain('w:styleId="Caption"');
     expect(stylesXml).toContain('<w:bidi w:val="1"/>');
     expect(stylesXml).toContain('w:leader="dot"');
-    // Auto LOF & LOC omitted when 0 figures/charts exist
-    expect(docXml).not.toContain('فهرست شکل‌ها');
+    // Auto LOC omitted when 0 charts exist
     expect(docXml).not.toContain('فهرست نمودارها');
     // English back-matter order: Declaration before Abstract, Consultant(s) used
     expect(docXml!.indexOf('Declaration')).toBeGreaterThan(-1);
