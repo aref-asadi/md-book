@@ -55,8 +55,8 @@ import { BUILTIN_PRESETS, getPresetById } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
 import { DocumentOutline, type OutlineItem } from './components/DocumentOutline';
-import { BookPreview } from './components/BookPreview';
 import { InspectorSidebar } from './components/InspectorSidebar';
+import './styles/studio-lite.css';
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -73,7 +73,9 @@ export const App: React.FC = () => {
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [project, setProject] = useState<BookProject>(() => createDefaultProject());
   const [includeToc, setIncludeToc] = useState(true);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 900 : false
+  );
   const [showOutline, setShowOutline] = useState(false);
   const [uploadedFonts, setUploadedFonts] = useState<FontAsset[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
@@ -135,8 +137,9 @@ export const App: React.FC = () => {
       setProject(nextProject);
 
       const extras: string[] = [];
+      if (entry.fileCount > 1) extras.push(`${entry.fileCount} بخش`);
       if (loaded.images.length > 0) extras.push(`${loaded.images.length} تصویر`);
-      if (loaded.bibtex.trim()) extras.push('فایل منابع');
+      if (loaded.bibtex.trim()) extras.push('منابع');
       setStatusMsg(
         `«${docTitle}» از workspace بارگذاری شد${extras.length > 0 ? ` (${extras.join('، ')})` : ''}.`
       );
@@ -272,15 +275,6 @@ export const App: React.FC = () => {
 
   const handleJumpToOutlineItem = (item: OutlineItem) => {
     editorRef.current?.scrollToLine(item.lineNumber);
-    if (item.previewHeadingIndex >= 0) {
-      const headings = document.querySelectorAll(
-        '.preview-content h1, .preview-content h2, .preview-content h3, .preview-content h4'
-      );
-      const target = headings[item.previewHeadingIndex];
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }
   };
 
   const handleCreateNewProject = async () => {
@@ -525,14 +519,19 @@ export const App: React.FC = () => {
               title="اسناد آماده شده توسط ایجنت در پوشه workspace/ ریپو"
             >
               <option value="">
-                📂 خروجی ایجنت ({workspaceDocs.length.toLocaleString('fa-IR')})
+                📂 پروژه‌های workspace ({workspaceDocs.length.toLocaleString('fa-IR')})
               </option>
-              {workspaceDocs.map((doc) => (
-                <option key={doc.id} value={doc.id}>
-                  {doc.label}
-                  {doc.imageCount > 0 ? ` (${doc.imageCount} تصویر)` : ''}
-                </option>
-              ))}
+              {workspaceDocs.map((doc) => {
+                const details: string[] = [];
+                if (doc.fileCount > 1) details.push(`${doc.fileCount} بخش`);
+                if (doc.imageCount > 0) details.push(`${doc.imageCount} تصویر`);
+                return (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.label}
+                    {details.length > 0 ? ` (${details.join('، ')})` : ''}
+                  </option>
+                );
+              })}
             </select>
           )}
 
@@ -768,8 +767,6 @@ export const App: React.FC = () => {
             />
           </div>
         </section>
-
-        <BookPreview project={project} includeToc={includeToc} mediaAssets={mediaAssets} />
       </main>
 
       <footer className="statusbar">
