@@ -28,6 +28,7 @@ import {
   buildResearchTaskMd,
   buildShortAgentPrompt,
   deleteFileFromGitHub,
+  deleteProjectFromGitHub,
   DOCLING_BATCH_COMMAND,
   fetchGitHubFileText,
   listAllProjectFiles,
@@ -35,6 +36,7 @@ import {
   loadGitHubConfig,
   loadGitHubWorkspaceProject,
   pad2,
+  regenerateProjectTaskMd,
   sanitizeFileName,
   saveGitHubConfig,
   slugifyProjectName,
@@ -84,6 +86,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [projects, setProjects] = useState<GitHubWorkspaceProject[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [busyActionLabel, setBusyActionLabel] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -153,6 +156,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
   const handleLoadFromGitHub = async (proj: GitHubWorkspaceProject) => {
     setBusySlug(proj.slug);
+    setBusyActionLabel('در حال دریافت...');
     setErrorMsg('');
     try {
       const loaded = await loadGitHubWorkspaceProject(cfg, proj);
@@ -162,6 +166,61 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'خطا در بارگذاری پروژه از گیت‌هاب');
     } finally {
       setBusySlug(null);
+      setBusyActionLabel('');
+    }
+  };
+
+  const handleRegenerateTask = async (proj: GitHubWorkspaceProject) => {
+    if (!cfg.token) {
+      setErrorMsg('برای به‌روزرسانی TASK.md، ابتدا توکن را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
+      setTab('settings');
+      return;
+    }
+    setBusySlug(proj.slug);
+    setBusyActionLabel('آپدیت TASK...');
+    setErrorMsg('');
+    try {
+      await regenerateProjectTaskMd(cfg, proj);
+      onNotify(`فایل TASK.md پروژه «${proj.slug}» مطابق فایل‌های فعلی و قالب جدید به‌روزرسانی شد.`);
+      await refreshProjects(cfg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'خطا در به‌روزرسانی TASK.md');
+    } finally {
+      setBusySlug(null);
+      setBusyActionLabel('');
+    }
+  };
+
+  const handleDeleteProject = async (proj: GitHubWorkspaceProject) => {
+    if (!cfg.token) {
+      setErrorMsg('برای حذف پروژه از گیت‌هاب، ابتدا توکن را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
+      setTab('settings');
+      return;
+    }
+    const fileCount = proj.allPaths.length || listAllProjectFiles(proj).length;
+    const ok = window.confirm(
+      `آیا از حذف کامل پروژه «${proj.slug}» و تمام ${fileCount.toLocaleString('fa-IR')} فایل داخل آن از مخزن گیت‌هاب مطمئن هستید؟`
+    );
+    if (!ok) return;
+
+    setBusySlug(proj.slug);
+    setBusyActionLabel('در حال حذف...');
+    setErrorMsg('');
+    try {
+      const removed = await deleteProjectFromGitHub(cfg, proj, (done, total) => {
+        setBusyActionLabel(`حذف ${done}/${total}...`);
+      });
+      if (expandedSlug === proj.slug) {
+        setExpandedSlug(null);
+        setPreviewFile(null);
+      }
+      onNotify(`پروژه «${proj.slug}» (${removed.toLocaleString('fa-IR')} فایل) از گیت‌هاب حذف شد.`);
+      await refreshProjects(cfg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : `خطا در حذف پروژه ${proj.slug}`);
+    } finally {
+      setBusySlug(null);
+      setBusyActionLabel('');
     }
   };
 
@@ -237,6 +296,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       return;
     }
     setBusySlug(proj.slug);
+    setBusyActionLabel('در حال آپلود...');
     setErrorMsg('');
     try {
       const sorted = Array.from(files).sort((a, b) =>
@@ -266,6 +326,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'خطا در آپلود فایل');
     } finally {
       setBusySlug(null);
+      setBusyActionLabel('');
     }
   };
 
@@ -600,12 +661,13 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                               onClick={() => handleLoadFromGitHub(proj)}
                               title="تجمیع تمام فصل‌های آماده و باز کردن در اپ برای دانلود Word"
                             >
-                              {isBusy ? 'در حال دریافت...' : 'بارگذاری در اپ'}
+                              {isBusy ? busyActionLabel || 'در حال انجام...' : 'بارگذاری در اپ'}
                             </button>
 
                             <button
                               type="button"
                               className="btn btn-sm"
+                              disabled={isBusy}
                               onClick={() => handleCopyPrompt(proj.slug)}
                               title="کپی پرامپت کوتاه برای ایجنت روی ریپوی فورک"
                             >
@@ -616,6 +678,18 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                             <button
                               type="button"
                               className="btn btn-sm"
+                              disabled={isBusy}
+                              onClick={() => handleRegenerateTask(proj)}
+                              title="بازسازی و به‌روزرسانی خودکار TASK.md مطابق آخرین قالب و فایل‌های فعلی sources/"
+                            >
+                              <RefreshCw size={13} />
+                              <span>آپدیت TASK</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={isBusy}
                               onClick={() => {
                                 setExpandedSlug(isExpanded ? null : proj.slug);
                                 setPreviewFile(null);
@@ -640,6 +714,16 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                                 }}
                               />
                             </label>
+
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              disabled={isBusy}
+                              onClick={() => handleDeleteProject(proj)}
+                              title="حذف کامل کل پروژه و تمام فایل‌های آن از مخزن گیت‌هاب"
+                            >
+                              <Trash2 size={13} />
+                            </button>
                           </div>
                         </div>
 
