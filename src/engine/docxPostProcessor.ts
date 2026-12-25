@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import type { BookStyleConfig, FontAsset } from '../types/book';
 import type { ReferenceTemplateAsset } from '../storage/db';
+import { toLatinDigits } from './orthography';
 
 function generateFontGuid(): { guidBraced: string; guidHexNoDashes: string; keyBytes: Uint8Array } {
   const bytes = new Uint8Array(16);
@@ -37,6 +38,15 @@ function xmlEscape(str: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function xmlUnescape(str: string): string {
+  return str
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
 }
 
 function pickEmbedSlot(
@@ -100,6 +110,67 @@ function fixStandaloneMathParagraphs(documentXml: string, style: BookStyleConfig
 }
 
 /**
+ * Prevents full-bleed cover image sections (`margin = 0`) from inheriting Normal's
+ * first-line indent or 1.45x line spacing and overflowing onto a blank page 2.
+ */
+function fixFullBleedCoverSection(documentXml: string, style: BookStyleConfig): string {
+  const zeroMarginRe = /<w:pgMar\b[^>]*w:top="0"[^>]*w:bottom="0"[^>]*\/?>/;
+  const match = zeroMarginRe.exec(documentXml);
+  if (!match) return documentXml;
+
+  const pageHeightEmu = Math.round(style.page.heightMm * 36000);
+  const maxSafeCy = Math.max(360000, pageHeightEmu - 54000); // ~1.5mm safety margin
+
+  // Only inspect up to the end of the first (cover) section's </w:sectPr>
+  const sectEndIdx = documentXml.indexOf('</w:sectPr>', match.index);
+  if (sectEndIdx === -1) return documentXml;
+
+  let coverSlice = documentXml.slice(0, sectEndIdx + '</w:sectPr>'.length);
+  const rest = documentXml.slice(sectEndIdx + '</w:sectPr>'.length);
+
+  if (!coverSlice.includes('<w:drawing>')) return documentXml;
+
+  // 1. Force header/footer distance to 0 on the full-bleed cover section
+  coverSlice = coverSlice.replace(zeroMarginRe, (tag) => {
+    let updated = tag;
+    if (/w:header="[^"]*"/.test(updated)) {
+      updated = updated.replace(/w:header="[^"]*"/, 'w:header="0"');
+    } else {
+      updated = updated.replace(/\/>$/, ' w:header="0"/>');
+    }
+    if (/w:footer="[^"]*"/.test(updated)) {
+      updated = updated.replace(/w:footer="[^"]*"/, 'w:footer="0"');
+    } else {
+      updated = updated.replace(/\/>$/, ' w:footer="0"/>');
+    }
+    return updated;
+  });
+
+  // 2. Zero indent & single line spacing on the cover image paragraph
+  coverSlice = coverSlice.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/, (paraXml) => {
+    if (!paraXml.includes('<w:drawing>')) return paraXml;
+    const cleanPPr = (inner: string) => {
+      const stripped = inner
+        .replace(/<w:ind\b[^>]*\/>/g, '')
+        .replace(/<w:spacing\b[^>]*\/>/g, '');
+      return `<w:ind w:left="0" w:right="0" w:firstLine="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>${stripped}`;
+    };
+    let updatedPara = paraXml.includes('<w:pPr>')
+      ? paraXml.replace(/<w:pPr>([\s\S]*?)<\/w:pPr>/, (_m, inner: string) => `<w:pPr>${cleanPPr(inner)}</w:pPr>`)
+      : paraXml.replace(/(<w:p\b[^>]*>)/, `$1<w:pPr>${cleanPPr('')}</w:pPr>`);
+
+    // 3. Slightly cap cy height so Word never spills a blank page 2
+    updatedPara = updatedPara.replace(/\bcy="(\d+)"/g, (_m, cyStr: string) => {
+      const cy = Number(cyStr);
+      return cy > maxSafeCy ? `cy="${maxSafeCy}"` : `cy="${cyStr}"`;
+    });
+    return updatedPara;
+  });
+
+  return coverSlice + rest;
+}
+
+/**
  * Converts `<w:fldSimple w:instr="TOC ..."/>` (self-closing or paired, used for List of
  * Tables / Figures / Charts) into a proper Word complex field (`w:fldChar` begin /
  * `w:instrText` / separate / end) so Microsoft Word populates multi-paragraph RTL
@@ -119,6 +190,179 @@ function upgradeSimpleTocFieldsToComplex(documentXml: string, style: BookStyleCo
       );
     }
   );
+}
+
+interface ParsedXmlRun {
+  raw: string;
+  isSimpleText: boolean;
+  isLtrLatin: boolean;
+  isRtl: boolean;
+  rPr: string;
+  text: string;
+}
+
+const SIMPLE_TEXT_RUN_RE = /^<w:r>(?:<w:rPr>([\s\S]*?)<\/w:rPr>)?<w:t(?:\s+[^>]*)?>([\s\S]*?)<\/w:t><\/w:r>$/;
+
+function serializeTextRun(rPr: string, text: string): string {
+  const escaped = xmlEscape(text);
+  const spaceAttr = /^\s|\s$/.test(text) ? ' xml:space="preserve"' : '';
+  return `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t${spaceAttr}>${escaped}</w:t></w:r>`;
+}
+
+/**
+ * Repairs fragmented bidirectional Latin runs inside RTL Persian paragraphs & footnotes:
+ * 1. Rejoins broken accented Latin words (e.g. `ancien r` + RTL `é` + `gime` -> `ancien régime`).
+ * 2. Merges fragmented English citation/reference spans (e.g. `Gertrude Himmelfarb` + `, ` +
+ *    `Lord Acton` + ` (` + `Chicago: University of Chicago Press` + `, ۱۹۶۲), ` + `pp. 204-05.`)
+ *    into a single unbroken LTR run with Latin digits (`1962`).
+ * 3. Moves matching outer parentheses `(` and `)` directly into the LTR run (e.g.
+ *    `نظم کهن (` + `Old Order` + `) مشخصی` -> `نظم کهن ` + `(Old Order)` + ` مشخصی`)
+ *    so Word never flips or detaches parentheses around English terms or emails.
+ */
+function fixBidiLatinRunsAndParentheses(xml: string, style: BookStyleConfig): string {
+  if (style.direction !== 'rtl' || !style.fonts.latinFallback) return xml;
+  const latinFontEsc = xmlEscape(style.fonts.latinFallback);
+  const latinMarker = `w:ascii="${latinFontEsc}"`;
+
+  const hasPersianRe = /[\u0600-\u06FF]/;
+  const bridgeSafeRe = /^[\s,.;:!?'"“”‘’«»()[\]–—\-/0-9۰-۹\u00C0-\u024F\u1E00-\u1EFF]+$/;
+  const accentedLatinRe = /[\u00C0-\u024F\u1E00-\u1EFF]/;
+
+  const parseRun = (raw: string): ParsedXmlRun => {
+    const m = raw.match(SIMPLE_TEXT_RUN_RE);
+    if (!m) {
+      return { raw, isSimpleText: false, isLtrLatin: false, isRtl: false, rPr: '', text: '' };
+    }
+    const rPr = m[1] ?? '';
+    const text = xmlUnescape(m[2] ?? '');
+    const isRtl = rPr.includes('<w:rtl/>') || rPr.includes('<w:rtl w:val="1"');
+    const isLtrLatin = !isRtl && rPr.includes(latinMarker);
+    return { raw, isSimpleText: true, isLtrLatin, isRtl, rPr, text };
+  };
+
+  return xml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (paraXml) => {
+    if (!paraXml.includes(latinMarker)) return paraXml;
+
+    // Split paragraph into alternating non-run chunks and <w:r>...</w:r> tokens
+    const parts = paraXml.split(/(<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>)/g);
+    const items: Array<{ kind: 'other'; raw: string } | { kind: 'run'; run: ParsedXmlRun }> = [];
+
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith('<w:r>') || part.startsWith('<w:r ')) {
+        items.push({ kind: 'run', run: parseRun(part) });
+      } else {
+        items.push({ kind: 'other', raw: part });
+      }
+    }
+
+    // Pass 1: Merge LTR + non-Persian bridge/accented RTL + LTR into a single unbroken LTR run
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = 0; i < items.length; i++) {
+        const cur = items[i];
+        if (cur.kind !== 'run' || !cur.run.isSimpleText || !cur.run.isLtrLatin) continue;
+
+        const next1 = items[i + 1];
+        const next2 = items[i + 2];
+
+        // Case 1a: LTR + RTL(bridge/accented, no Persian) + LTR -> merge all 3
+        if (
+          next1?.kind === 'run' &&
+          next1.run.isSimpleText &&
+          next2?.kind === 'run' &&
+          next2.run.isSimpleText &&
+          next2.run.isLtrLatin &&
+          !hasPersianRe.test(next1.run.text) &&
+          bridgeSafeRe.test(next1.run.text)
+        ) {
+          // Do not merge across standalone `)` + Persian-free separator + `(` like `(A) - (B)` if both parens are closed
+          const sepText = next1.run.text;
+          const isTwoSeparateParenTerms = /^\)\s*[-–—،؛/]\s*\($/.test(sepText.trim());
+          if (!isTwoSeparateParenTerms) {
+            cur.run.text += toLatinDigits(sepText) + next2.run.text;
+            items.splice(i + 1, 2);
+            changed = true;
+            break;
+          }
+        }
+
+        // Case 1b: LTR + RTL(starts with accented Latin like `é` at end of word, no Persian)
+        if (
+          next1?.kind === 'run' &&
+          next1.run.isSimpleText &&
+          !next1.run.isLtrLatin &&
+          accentedLatinRe.test(next1.run.text) &&
+          !hasPersianRe.test(next1.run.text) &&
+          bridgeSafeRe.test(next1.run.text)
+        ) {
+          cur.run.text += toLatinDigits(next1.run.text);
+          items.splice(i + 1, 1);
+          changed = true;
+          break;
+        }
+
+        // Case 1c: LTR with unclosed `(` followed by RTL `, ۱۹۶۰)` or `, ۱۹۶۲).` (no Persian)
+        const openParens = (cur.run.text.match(/\(/g) ?? []).length;
+        const closeParens = (cur.run.text.match(/\)/g) ?? []).length;
+        if (
+          openParens > closeParens &&
+          next1?.kind === 'run' &&
+          next1.run.isSimpleText &&
+          !next1.run.isLtrLatin &&
+          !hasPersianRe.test(next1.run.text) &&
+          /^[\s,:;0-9۰-۹\-–]+\)[.,;:]?\s*$/.test(next1.run.text)
+        ) {
+          cur.run.text += toLatinDigits(next1.run.text.trimEnd());
+          const trailingSpace = next1.run.text.match(/\s+$/)?.[0] ?? '';
+          if (trailingSpace) {
+            next1.run.text = trailingSpace;
+          } else {
+            items.splice(i + 1, 1);
+          }
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    // Pass 2: Move matching outer `(` and `)` directly into the LTR run so Word never flips them
+    for (let i = 1; i < items.length - 1; i++) {
+      const prev = items[i - 1];
+      const cur = items[i];
+      const next = items[i + 1];
+
+      if (
+        prev.kind === 'run' &&
+        prev.run.isSimpleText &&
+        prev.run.isRtl &&
+        cur.kind === 'run' &&
+        cur.run.isSimpleText &&
+        cur.run.isLtrLatin &&
+        next.kind === 'run' &&
+        next.run.isSimpleText &&
+        next.run.isRtl
+      ) {
+        const prevEndsOpenParen = /\(\s*$/.test(prev.run.text);
+        const nextStartsCloseParen = /^\s*\)/.test(next.run.text);
+        if (prevEndsOpenParen && nextStartsCloseParen) {
+          prev.run.text = prev.run.text.replace(/\(\s*$/, '');
+          next.run.text = next.run.text.replace(/^\s*\)/, '');
+          cur.run.text = `(${cur.run.text.trim()})`;
+        }
+      }
+    }
+
+    return items
+      .map((item) => {
+        if (item.kind === 'other') return item.raw;
+        if (!item.run.isSimpleText) return item.run.raw;
+        if (item.run.text.length === 0) return '';
+        return serializeTextRun(item.run.rPr, item.run.text);
+      })
+      .join('');
+  });
 }
 
 /**
@@ -193,13 +437,9 @@ function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string 
 
 /**
  * Ensures mirrored outer-edge alignment on odd (`default`) vs. even (`even`) headers and
- * footers, styles `STYLEREF` header fields in the document's Persian font, and clones
- * front-matter default footers onto `even` pages when `evenAndOddHeaders` is enabled so
- * even front-matter pages (`ب`, `د`, ...) never lose their page numbers.
- *
- * Outer-edge geometry (identical logical alignment for both RTL and LTR):
- * - Odd (`default`) page: `w:jc w:val="end"` (physical LEFT in RTL, physical RIGHT in LTR)
- * - Even (`even`) page: `w:jc w:val="start"` (physical RIGHT in RTL, physical LEFT in LTR)
+ * footers, resolves `STYLEREF` smartly (Heading 1 -> Heading 2 -> empty fallback so Word
+ * NEVER shows `Error! No text of specified style in document.`), styles `STYLEREF` in the
+ * document's Persian font, and clones front-matter default footers onto `even` pages.
  */
 async function fixMirroredHeadersAndFooters(
   zip: JSZip,
@@ -216,6 +456,14 @@ async function fixMirroredHeadersAndFooters(
   while ((m = relRegex.exec(relsXml)) !== null) {
     relMap.set(m[1], m[2]);
   }
+
+  const hasHeading1 = docXml.includes('<w:pStyle w:val="Heading1"/>');
+  const hasHeading2 = docXml.includes('<w:pStyle w:val="Heading2"/>');
+  const resolvedStyleRefTarget = hasHeading1
+    ? 'STYLEREF &quot;Heading 1&quot;'
+    : hasHeading2
+      ? 'STYLEREF &quot;Heading 2&quot;'
+      : null;
 
   const isRtl = style.direction === 'rtl';
   const bodyFont = xmlEscape(style.fonts.body);
@@ -251,15 +499,19 @@ async function fixMirroredHeadersAndFooters(
     }
 
     if (styleStyleref && out.includes('STYLEREF')) {
-      // Upgrade self-closing or paired STYLEREF fldSimple into a styled complex field so
-      // Word applies the exact Persian font/size/color immediately on update.
       out = out.replace(
         /<w:fldSimple\b(?:(?!\/?>)[^>])*w:instr="(STYLEREF [^"]*)"(?:(?!\/?>)[^>])*(?:\/>|>[\s\S]*?<\/w:fldSimple>)/g,
-        (_full, instr: string) =>
-          `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>` +
-          `<w:r>${stylerefRPr}<w:instrText xml:space="preserve"> ${instr} </w:instrText></w:r>` +
-          `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="separate"/></w:r>` +
-          `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="end"/></w:r>`
+        () => {
+          if (!resolvedStyleRefTarget) {
+            return '';
+          }
+          return (
+            `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>` +
+            `<w:r>${stylerefRPr}<w:instrText xml:space="preserve"> ${resolvedStyleRefTarget} </w:instrText></w:r>` +
+            `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="separate"/></w:r>` +
+            `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="end"/></w:r>`
+          );
+        }
       );
     }
 
@@ -273,7 +525,6 @@ async function fixMirroredHeadersAndFooters(
   let ctXml = ctFile ? await ctFile.async('string') : '';
   let clonedFooterCounter = 1;
 
-  // Inspect each <w:sectPr> block
   const sectMatches = Array.from(updatedDocXml.matchAll(/<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/g));
   for (const match of sectMatches) {
     const sectXml = match[0];
@@ -322,9 +573,6 @@ async function fixMirroredHeadersAndFooters(
       }
     }
 
-    // When document-wide evenAndOddHeaders is enabled, any section with a `default` footer
-    // (such as Front Matter Persian-alpha pages) also needs an `even` footer so even pages
-    // (`ب`, `د`, ...) display page numbers properly.
     if (style.editorial.evenAndOddHeaders && defaultFooterId && !hasEvenFooter) {
       const defaultTarget = relMap.get(defaultFooterId);
       if (defaultTarget) {
@@ -506,10 +754,17 @@ export async function postProcessDocxBlob(
   const { style, uploadedFonts, referenceTemplate } = options;
   const zip = await JSZip.loadAsync(docxBlob);
 
-  // 1. Update word/settings.xml for mirrorMargins, evenAndOddHeaders & embedTrueTypeFonts
+  // 1. Update word/settings.xml for mirrorMargins, evenAndOddHeaders, updateFields & embedTrueTypeFonts
   const settingsFile = zip.file('word/settings.xml');
   if (settingsFile) {
     let settingsXml = await settingsFile.async('string');
+
+    if (!settingsXml.includes('<w:updateFields')) {
+      settingsXml = settingsXml.replace(
+        '</w:settings>',
+        '<w:updateFields w:val="true"/></w:settings>'
+      );
+    }
 
     if (style.page.mirrorMargins && !settingsXml.includes('<w:mirrorMargins')) {
       settingsXml = settingsXml.replace('</w:settings>', '<w:mirrorMargins/></w:settings>');
@@ -548,7 +803,7 @@ export async function postProcessDocxBlob(
     zip.file('word/settings.xml', settingsXml);
   }
 
-  // 2. Post-process word/document.xml (Persian OMML, standalone math, complex TOC \c, SEQ styling, Latin size scaling, mirrored headers/footers)
+  // 2. Post-process word/document.xml
   const docFile = zip.file('word/document.xml');
   if (docFile) {
     let docXml = await docFile.async('string');
@@ -558,25 +813,26 @@ export async function postProcessDocxBlob(
     if (docXml.includes('<m:oMath')) {
       docXml = fixStandaloneMathParagraphs(docXml, style);
     }
+    docXml = fixFullBleedCoverSection(docXml, style);
     if (docXml.includes('w:instr="TOC ')) {
       docXml = upgradeSimpleTocFieldsToComplex(docXml, style);
     }
     if (docXml.includes('w:instr="SEQ ')) {
       docXml = styleSeqFieldRuns(docXml, style);
     }
+    docXml = fixBidiLatinRunsAndParentheses(docXml, style);
     docXml = scaleEmbeddedLatinRuns(docXml, style, style.body.fontSizePt);
     docXml = await fixMirroredHeadersAndFooters(zip, docXml, style);
     zip.file('word/document.xml', docXml);
   }
 
-  // 2b. Scale embedded Latin runs inside word/footnotes.xml as well
+  // 2b. Repair BiDi English references & scale Latin runs inside word/footnotes.xml
   const footnotesFile = zip.file('word/footnotes.xml');
   if (footnotesFile) {
-    const fnXml = await footnotesFile.async('string');
-    zip.file(
-      'word/footnotes.xml',
-      scaleEmbeddedLatinRuns(fnXml, style, style.citations.footnoteFontSizePt)
-    );
+    let fnXml = await footnotesFile.async('string');
+    fnXml = fixBidiLatinRunsAndParentheses(fnXml, style);
+    fnXml = scaleEmbeddedLatinRuns(fnXml, style, style.citations.footnoteFontSizePt);
+    zip.file('word/footnotes.xml', fnXml);
   }
 
   // 3. Inject/update RTL TOC, TableofFigures, Caption, Normal, and Heading styles
