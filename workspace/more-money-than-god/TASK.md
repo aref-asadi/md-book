@@ -22,7 +22,7 @@
 
 | ردیف | عنوان بخش/فصل | فایل منبع انگلیسی (`.md`) | فایل خروجی فارسی (`.md`) |
 |---|---|---|---|
-| 01 | content + introduction | `sources/01-content-introduction-en.md` | `chapters/01-content-introduction.md` |
+| 01 | content introduction | `sources/01-content-introduction-en.md` | `chapters/01-content-introduction.md` |
 | 02 | chapter 1 | `sources/02-chapter-1-en.md` | `chapters/02-chapter-1.md` |
 | 03 | chapter 2 | `sources/03-chapter-2-en.md` | `chapters/03-chapter-2.md` |
 | 04 | chapter 3 | `sources/04-chapter-3-en.md` | `chapters/04-chapter-3.md` |
@@ -39,8 +39,8 @@
 | 15 | chapter 14 | `sources/15-chapter-14-en.md` | `chapters/15-chapter-14.md` |
 | 16 | chapter 15 | `sources/16-chapter-15-en.md` | `chapters/16-chapter-15.md` |
 | 17 | chapter 16 | `sources/17-chapter-16-en.md` | `chapters/17-chapter-16.md` |
-| 18 | conclusion + ACKNOWLEDGMENTS | `sources/18-conclusion-acknowledgments-en.md` | `chapters/18-conclusion-acknowledgments.md` |
-| 19 | appendix 1 and 2 + about author | `sources/19-appendix-1-and-2-about-author-en.md` | `chapters/19-appendix-1-and-2-about-author.md` |
+| 18 | conclusion acknowledgments | `sources/18-conclusion-acknowledgments-en.md` | `chapters/18-conclusion-acknowledgments.md` |
+| 19 | appendix 1 and 2 about author | `sources/19-appendix-1-and-2-about-author-en.md` | `chapters/19-appendix-1-and-2-about-author.md` |
 
 ## قرارداد خروجی برای موتور `md-book` (قالب پاب‌لب)
 - **فایل `00-meta.md` کاملاً قفل و نهایی است:** به هیچ وجه `00-meta.md` را ویرایش، بازنویسی یا حذف نکن. تغییرات تو فقط باید در `chapters/*.md` و `glossary.md` باشد.
