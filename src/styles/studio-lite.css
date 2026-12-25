@@ -1,0 +1,59 @@
+/* Studio Lite (v20): Preview pane removed -> fast 2-column editor + mobile-friendly layout */
+
+.workspace {
+  grid-template-columns: 356px 1fr;
+}
+
+.workspace.sidebar-collapsed {
+  grid-template-columns: 1fr;
+}
+
+.editor-pane {
+  border-inline-end: none;
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .topbar-brand {
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .topbar-brand input {
+    width: 100%;
+    max-width: 240px;
+  }
+
+  .topbar-actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .workspace {
+    grid-template-columns: 1fr;
+    position: relative;
+  }
+
+  .inspector {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    max-width: 100%;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
+  }
+
+  .statusbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 4px 10px;
+    gap: 8px;
+  }
+}
