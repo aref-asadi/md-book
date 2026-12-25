@@ -23,6 +23,8 @@ export interface GitHubWorkspaceProject {
   taskPath?: string;
   /** Whether TASK.md exists in this project */
   hasTaskFile: boolean;
+  /** Every blob path under workspace/<slug>/ (used for full project deletion) */
+  allPaths: string[];
 }
 
 export interface ProjectFileItem {
@@ -251,9 +253,12 @@ export function groupTreeEntriesIntoProjects(
         sourcePaths: [],
         assetPaths: [],
         hasTaskFile: false,
+        allPaths: [],
       };
       map.set(slug, proj);
     }
+
+    proj.allPaths.push(fullPath);
 
     if (subParts.length === 1 && fileName.toUpperCase() === 'TASK.MD') {
       proj.hasTaskFile = true;
@@ -291,6 +296,7 @@ export function groupTreeEntriesIntoProjects(
       assetPaths: [...p.assetPaths].sort((a, b) =>
         a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' })
       ),
+      allPaths: [...p.allPaths].sort((a, b) => a.localeCompare(b, 'en')),
     }))
     .sort((a, b) => a.slug.localeCompare(b.slug, 'en'));
 }
@@ -545,6 +551,151 @@ export async function deleteFileFromGitHub(
     const errText = await delResp.text().catch(() => '');
     throw new Error(`خطا در حذف ${repoPath} از گیت‌هاب (HTTP ${delResp.status}): ${errText.slice(0, 160)}`);
   }
+}
+
+export async function deleteProjectFromGitHub(
+  cfg: GitHubRepoConfig,
+  project: GitHubWorkspaceProject,
+  onProgress?: (done: number, total: number, path: string) => void
+): Promise<number> {
+  if (!cfg.token) {
+    throw new Error('برای حذف پروژه از گیت‌هاب، ابتدا Fine-Grained Token را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
+  }
+  const paths =
+    project.allPaths.length > 0
+      ? project.allPaths
+      : listAllProjectFiles(project).map((f) => f.repoPath);
+
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i];
+    onProgress?.(i + 1, paths.length, p);
+    await deleteFileFromGitHub(
+      cfg,
+      p,
+      `chore(workspace): delete project ${project.slug} (${i + 1}/${paths.length})`
+    );
+  }
+  return paths.length;
+}
+
+function parseSimpleMetaFrontmatter(metaMd: string | null): {
+  preset?: string;
+  title?: string;
+  author?: string;
+} {
+  if (!metaMd) return {};
+  const match = metaMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return {};
+  const out: { preset?: string; title?: string; author?: string } = {};
+  for (const rawLine of match[1].split(/\r?\n/)) {
+    const idx = rawLine.indexOf(':');
+    if (idx <= 0) continue;
+    const key = rawLine.slice(0, idx).trim().toLowerCase();
+    const val = rawLine
+      .slice(idx + 1)
+      .trim()
+      .replace(/^["']|["']$/g, '');
+    if (key === 'preset') out.preset = val;
+    if (key === 'title') out.title = val;
+    if (key === 'author') out.author = val;
+  }
+  return out;
+}
+
+/**
+ * Pure helper that builds an up-to-date TASK.md directly from an existing project's
+ * live files (`sources/`, `assets/`) and optional `00-meta.md` content.
+ */
+export function buildTaskMdFromExistingProject(
+  project: GitHubWorkspaceProject,
+  metaContent: string | null,
+  repoCfg: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>
+): string {
+  const meta = parseSimpleMetaFrontmatter(metaContent);
+  const sourcesPrefix = `workspace/${project.slug}/sources/`;
+  const assetsPrefix = `workspace/${project.slug}/assets/`;
+
+  const relSources = project.sourcePaths.map((p) =>
+    p.startsWith(sourcesPrefix) ? p.slice(sourcesPrefix.length) : p.split('/').pop() || p
+  );
+  const assetFileNames = project.assetPaths
+    .map((p) => (p.startsWith(assetsPrefix) ? p.slice(assetsPrefix.length) : p.split('/').pop() || p))
+    .filter((name) => !/^cover\./i.test(name));
+
+  const isResearch =
+    meta.preset === 'academic-alborz-thesis' ||
+    relSources.some((s) => /^proposal\./i.test(s) || s.startsWith('materials/'));
+
+  if (isResearch) {
+    const proposalFileName =
+      relSources.find((s) => /^proposal\./i.test(s)) ||
+      relSources.find((s) => !s.includes('/'));
+    const materialFileNames = relSources
+      .filter((s) => s.startsWith('materials/'))
+      .map((s) => s.slice('materials/'.length));
+
+    return buildResearchTaskMd({
+      slug: project.slug,
+      proposalFileName,
+      materialFileNames,
+      assetFileNames,
+      repoCfg,
+    });
+  }
+
+  const chapters: BookChapterSourceSpec[] = relSources.map((srcName, idx) => {
+    const withoutExt = srcName.replace(/\.[^.]+$/, '');
+    const targetBase = withoutExt.replace(/[-_]en$/i, '');
+    const targetMdFileName = `${targetBase}.md`;
+    const label =
+      targetBase
+        .replace(/^\d+[-_.\s]+/, '')
+        .replace(/[-_]+/g, ' ')
+        .trim() || `بخش ${idx + 1}`;
+    return {
+      index: idx + 1,
+      label,
+      sourceFileName: srcName,
+      targetMdFileName,
+    };
+  });
+
+  return buildBookTaskMd({
+    slug: project.slug,
+    title: meta.title || project.slug,
+    author: meta.author,
+    chapters,
+    assetFileNames,
+    repoCfg,
+  });
+}
+
+export async function regenerateProjectTaskMd(
+  cfg: GitHubRepoConfig,
+  project: GitHubWorkspaceProject
+): Promise<string> {
+  if (!cfg.token) {
+    throw new Error('برای به‌روزرسانی TASK.md در گیت‌هاب، ابتدا Fine-Grained Token را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
+  }
+
+  const metaPath = project.outputMdPaths.find((p) => /\/00-meta\.md$/i.test(p));
+  let metaContent: string | null = null;
+  if (metaPath) {
+    try {
+      metaContent = await fetchGitHubFileText(cfg, metaPath);
+    } catch {
+      metaContent = null;
+    }
+  }
+
+  const nextTaskMd = buildTaskMdFromExistingProject(project, metaContent, cfg);
+  await uploadFileToGitHub(
+    cfg,
+    `workspace/${project.slug}/TASK.md`,
+    nextTaskMd,
+    `chore(workspace): update TASK.md for ${project.slug}`
+  );
+  return nextTaskMd;
 }
 
 export function buildBookMetaMd(opts: {
