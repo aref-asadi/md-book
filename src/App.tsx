@@ -36,6 +36,11 @@ import {
   uploadCustomFont,
 } from './services/fontVault';
 import { deleteMediaAsset, listMediaAssets, uploadMediaFile } from './services/mediaVault';
+import {
+  listWorkspaceDocuments,
+  loadWorkspaceDocument,
+  type WorkspaceDocEntry,
+} from './services/workspaceLoader';
 import { createDefaultProject } from './data/defaultProject';
 import { compileProjectToDocx } from './engine/docxCompiler';
 import { importDocxToMarkdown } from './engine/docxImporter';
@@ -79,8 +84,69 @@ export const App: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
+  const workspaceDocs = useMemo(() => listWorkspaceDocuments(), []);
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
+
+  const handleLoadWorkspaceDoc = async (entry: WorkspaceDocEntry) => {
+    try {
+      setStatusMsg(`در حال بارگذاری «${entry.label}» از دایرکتوری workspace...`);
+      const loaded = await loadWorkspaceDocument(entry);
+
+      for (const img of loaded.images) {
+        await uploadMediaFile(img.file, img.path);
+      }
+      if (loaded.images.length > 0) {
+        setMediaAssets(await listMediaAssets());
+      }
+
+      const { meta } = parseExtendedFrontmatter(loaded.markdown);
+      const matchedPreset = meta.preset
+        ? BUILTIN_PRESETS.find((pr) => pr.id === meta.preset)
+        : undefined;
+      const basePreset = matchedPreset ?? getPresetById(project.activePresetId);
+      const docTitle = meta.title || entry.label;
+      const wsProjectId = `ws:${entry.id}`;
+
+      const nextProject: BookProject = {
+        ...createDefaultProject(),
+        id: wsProjectId,
+        name: docTitle,
+        updatedAt: new Date().toISOString(),
+        markdown: loaded.markdown,
+        bibtex: loaded.bibtex,
+        activePresetId: basePreset.id,
+        style: structuredClone(basePreset.config),
+        cover: {
+          enabled: true,
+          title: docTitle,
+          author: meta.author ?? '',
+          year: meta.year ?? '',
+        },
+      };
+
+      await saveProject(nextProject);
+      setProjects((prev) => {
+        const exists = prev.some((p) => p.id === wsProjectId);
+        return exists
+          ? prev.map((p) => (p.id === wsProjectId ? nextProject : p))
+          : [nextProject, ...prev];
+      });
+      setProject(nextProject);
+
+      const extras: string[] = [];
+      if (loaded.images.length > 0) extras.push(`${loaded.images.length} تصویر`);
+      if (loaded.bibtex.trim()) extras.push('فایل منابع');
+      setStatusMsg(
+        `«${docTitle}» از workspace بارگذاری شد${extras.length > 0 ? ` (${extras.join('، ')})` : ''}.`
+      );
+    } catch (err) {
+      console.error(err);
+      setStatusMsg(
+        err instanceof Error ? err.message : 'خطا در بارگذاری فایل از دایرکتوری workspace.'
+      );
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -125,6 +191,15 @@ export const App: React.FC = () => {
         await saveProject(activeProj);
         setProjects([activeProj]);
         setProject(activeProj);
+      }
+
+      // Optional deep-link support: `?doc=<slug>` opens that workspace document automatically
+      const docParam = new URLSearchParams(window.location.search).get('doc');
+      if (docParam) {
+        const targetWs = listWorkspaceDocuments().find((d) => d.id === docParam);
+        if (targetWs) {
+          await handleLoadWorkspaceDoc(targetWs);
+        }
       }
 
       if (refTpl) {
@@ -436,6 +511,29 @@ export const App: React.FC = () => {
             >
               <Trash2 size={14} />
             </button>
+          )}
+
+          {workspaceDocs.length > 0 && (
+            <select
+              className="project-select"
+              value=""
+              onChange={(e) => {
+                const target = workspaceDocs.find((d) => d.id === e.target.value);
+                if (target) handleLoadWorkspaceDoc(target);
+              }}
+              aria-label="باز کردن از دایرکتوری workspace"
+              title="اسناد آماده شده توسط ایجنت در پوشه workspace/ ریپو"
+            >
+              <option value="">
+                📂 خروجی ایجنت ({workspaceDocs.length.toLocaleString('fa-IR')})
+              </option>
+              {workspaceDocs.map((doc) => (
+                <option key={doc.id} value={doc.id}>
+                  {doc.label}
+                  {doc.imageCount > 0 ? ` (${doc.imageCount} تصویر)` : ''}
+                </option>
+              ))}
+            </select>
           )}
 
           <input
