@@ -122,18 +122,54 @@ function upgradeSimpleTocFieldsToComplex(documentXml: string, style: BookStyleCo
 }
 
 /**
+ * Scales embedded Latin runs (`style.fonts.latinFallback`) down by 1.5pt inside RTL
+ * Persian documents whose body size is < 13.5pt (e.g. PubLab B Mitra 11pt -> Aptos 9.5pt,
+ * footnote 10pt -> Aptos 8.5pt) to match Persian/Latin visual x-height standards.
+ * (Documents with body >= 13.5pt such as Alborz 14pt already scale Latin to -2pt = 12pt.)
+ */
+function scaleEmbeddedLatinRuns(
+  xml: string,
+  style: BookStyleConfig,
+  basePt: number
+): string {
+  if (style.direction !== 'rtl' || !style.fonts.latinFallback || style.body.fontSizePt >= 13.5) {
+    return xml;
+  }
+  const latinFontEsc = xmlEscape(style.fonts.latinFallback);
+  const fromHalfPt = Math.round(basePt * 2);
+  const toHalfPt = Math.round(Math.max(8, basePt - 1.5) * 2);
+  if (toHalfPt >= fromHalfPt) return xml;
+
+  const fontMarker = `w:ascii="${latinFontEsc}"`;
+  const szFrom = `w:val="${fromHalfPt}"`;
+
+  return xml.replace(/<w:rPr>([\s\S]*?)<\/w:rPr>/g, (full, inner: string) => {
+    if (!inner.includes(fontMarker)) return full;
+    if (inner.includes('<w:rtl/>') || inner.includes('<w:rtl w:val="1"')) return full;
+    if (!inner.includes(szFrom)) return full;
+    const updated = inner
+      .replace(new RegExp(`<w:sz w:val="${fromHalfPt}"\\s*/>`, 'g'), `<w:sz w:val="${toHalfPt}"/>`)
+      .replace(
+        new RegExp(`<w:szCs w:val="${fromHalfPt}"\\s*/>`, 'g'),
+        `<w:szCs w:val="${toHalfPt}"/>`
+      );
+    return `<w:rPr>${updated}</w:rPr>`;
+  });
+}
+
+/**
  * Styles the inner `<w:r>` inside `<w:fldSimple w:instr="SEQ ...">` so the SEQ number
  * matches the exact caption font, size, bold weight, color, and RTL direction
- * of the surrounding caption prefix (`جدول ۴-۱` or `شکل ۱`).
+ * of the surrounding caption prefix (`جدول ۴-۱` or `شکل ۱-۱`).
  */
 function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string {
   const capFont = xmlEscape(style.fonts.caption);
   const capHalfPt = Math.round(style.captionFontSizePt * 2);
   const isRtl = style.direction === 'rtl';
-  const labelColor =
-    !style.editorial.chapterPrefixedCaptions && style.headings.h4.colorHex
-      ? style.headings.h4.colorHex.replace(/^#/, '')
-      : '000000';
+  const isBookEditorial = !style.editorial.autoNumberHeadings && Boolean(style.headings.h4.colorHex);
+  const labelColor = isBookEditorial
+    ? style.headings.h4.colorHex!.replace(/^#/, '')
+    : '000000';
   const rPrXml =
     `<w:rPr>` +
     `<w:rFonts w:ascii="${capFont}" w:hAnsi="${capFont}" w:eastAsia="${capFont}" w:cs="${capFont}"/>` +
@@ -144,7 +180,7 @@ function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string 
     `</w:rPr>`;
 
   return documentXml.replace(
-    /(<w:fldSimple\b(?:(?!\/?>)[^>])*w:instr="SEQ [^"]*"(?:(?!\/?>)[^>])*>)([\s\S]*?)(<\/w:fldSimple>)/g,
+    /(<w:fldSimple\b(?:(?!\/?>)[^>])*w:instr="SEQ [^"]*"(?:(?!\/?>)[^>])*>)(.*?)(<\/w:fldSimple>)/gs,
     (_full, openTag: string, inner: string, closeTag: string) => {
       const styledInner = inner.replace(/<w:r>([\s\S]*?)<\/w:r>/g, (rFull, rInner: string) => {
         if (rInner.includes('<w:rPr>')) return rFull;
@@ -153,6 +189,191 @@ function styleSeqFieldRuns(documentXml: string, style: BookStyleConfig): string 
       return `${openTag}${styledInner}${closeTag}`;
     }
   );
+}
+
+/**
+ * Ensures mirrored outer-edge alignment on odd (`default`) vs. even (`even`) headers and
+ * footers, styles `STYLEREF` header fields in the document's Persian font, and clones
+ * front-matter default footers onto `even` pages when `evenAndOddHeaders` is enabled so
+ * even front-matter pages (`ب`, `د`, ...) never lose their page numbers.
+ *
+ * Outer-edge geometry (identical logical alignment for both RTL and LTR):
+ * - Odd (`default`) page: `w:jc w:val="end"` (physical LEFT in RTL, physical RIGHT in LTR)
+ * - Even (`even`) page: `w:jc w:val="start"` (physical RIGHT in RTL, physical LEFT in LTR)
+ */
+async function fixMirroredHeadersAndFooters(
+  zip: JSZip,
+  docXml: string,
+  style: BookStyleConfig
+): Promise<string> {
+  const relsFile = zip.file('word/_rels/document.xml.rels');
+  if (!relsFile) return docXml;
+
+  let relsXml = await relsFile.async('string');
+  const relMap = new Map<string, string>();
+  const relRegex = /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"[^>]*\/?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = relRegex.exec(relsXml)) !== null) {
+    relMap.set(m[1], m[2]);
+  }
+
+  const isRtl = style.direction === 'rtl';
+  const bodyFont = xmlEscape(style.fonts.body);
+  const headerHalfPt = Math.round(Math.max(8.5, style.body.fontSizePt - 2) * 2);
+  const isFooterOuter = style.headerFooter.pageNumberPosition === 'footerOuter';
+  const stylerefRPr =
+    `<w:rPr>` +
+    `<w:rFonts w:ascii="${bodyFont}" w:hAnsi="${bodyFont}" w:eastAsia="${bodyFont}" w:cs="${bodyFont}"/>` +
+    `<w:color w:val="64748B"/>` +
+    `<w:sz w:val="${headerHalfPt}"/><w:szCs w:val="${headerHalfPt}"/>` +
+    (isRtl ? '<w:rtl/>' : '') +
+    `</w:rPr>`;
+
+  const updateParagraphJcAndStyle = (
+    partXml: string,
+    targetJc: 'start' | 'end' | 'center' | null,
+    styleStyleref: boolean
+  ): string => {
+    let out = partXml;
+    if (targetJc) {
+      out = out.replace(/<w:pPr>([\s\S]*?)<\/w:pPr>/g, (_full, inner: string) => {
+        let cleaned = inner;
+        if (/<w:jc\b[^>]*\/>/.test(cleaned)) {
+          cleaned = cleaned.replace(/<w:jc\b[^>]*\/>/g, `<w:jc w:val="${targetJc}"/>`);
+        } else {
+          cleaned += `<w:jc w:val="${targetJc}"/>`;
+        }
+        if (!cleaned.includes('<w:ind')) {
+          cleaned = `<w:ind w:left="0" w:right="0" w:firstLine="0"/>${cleaned}`;
+        }
+        return `<w:pPr>${cleaned}</w:pPr>`;
+      });
+    }
+
+    if (styleStyleref && out.includes('STYLEREF')) {
+      // Upgrade self-closing or paired STYLEREF fldSimple into a styled complex field so
+      // Word applies the exact Persian font/size/color immediately on update.
+      out = out.replace(
+        /<w:fldSimple\b(?:(?!\/?>)[^>])*w:instr="(STYLEREF [^"]*)"(?:(?!\/?>)[^>])*(?:\/>|>[\s\S]*?<\/w:fldSimple>)/g,
+        (_full, instr: string) =>
+          `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>` +
+          `<w:r>${stylerefRPr}<w:instrText xml:space="preserve"> ${instr} </w:instrText></w:r>` +
+          `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="separate"/></w:r>` +
+          `<w:r>${stylerefRPr}<w:fldChar w:fldCharType="end"/></w:r>`
+      );
+    }
+
+    return out;
+  };
+
+  let updatedDocXml = docXml;
+  let relsModified = false;
+  let contentTypesModified = false;
+  const ctFile = zip.file('[Content_Types].xml');
+  let ctXml = ctFile ? await ctFile.async('string') : '';
+  let clonedFooterCounter = 1;
+
+  // Inspect each <w:sectPr> block
+  const sectMatches = Array.from(updatedDocXml.matchAll(/<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/g));
+  for (const match of sectMatches) {
+    const sectXml = match[0];
+    let nextSectXml = sectXml;
+
+    // 1. Headers: align default (odd) -> outer (`end`), even -> outer (`start`), and style STYLEREF
+    const headerRefs = Array.from(
+      sectXml.matchAll(/<w:headerReference\b[^>]*w:type="([^"]+)"[^>]*r:id="([^"]+)"[^>]*\/?>/g)
+    );
+    for (const hr of headerRefs) {
+      const refType = hr[1];
+      const rId = hr[2];
+      const target = relMap.get(rId);
+      if (!target) continue;
+      const zipPath = target.startsWith('word/') ? target : `word/${target}`;
+      const f = zip.file(zipPath);
+      if (!f) continue;
+      const hXml = await f.async('string');
+      const targetJc =
+        refType === 'even' ? 'start' : refType === 'default' ? 'end' : null;
+      zip.file(zipPath, updateParagraphJcAndStyle(hXml, targetJc, true));
+    }
+
+    // 2. Footers: mirror outer alignment & clone missing `even` footer (e.g., Front Matter)
+    const footerRefs = Array.from(
+      sectXml.matchAll(/<w:footerReference\b[^>]*w:type="([^"]+)"[^>]*r:id="([^"]+)"[^>]*\/?>/g)
+    );
+    let defaultFooterId: string | undefined;
+    let hasEvenFooter = false;
+
+    for (const fr of footerRefs) {
+      const refType = fr[1];
+      const rId = fr[2];
+      if (refType === 'default') defaultFooterId = rId;
+      if (refType === 'even') hasEvenFooter = true;
+
+      const target = relMap.get(rId);
+      if (!target) continue;
+      const zipPath = target.startsWith('word/') ? target : `word/${target}`;
+      const f = zip.file(zipPath);
+      if (!f) continue;
+      const fXml = await f.async('string');
+      if (isFooterOuter && (refType === 'default' || refType === 'even')) {
+        const targetJc = refType === 'even' ? 'start' : 'end';
+        zip.file(zipPath, updateParagraphJcAndStyle(fXml, targetJc, false));
+      }
+    }
+
+    // When document-wide evenAndOddHeaders is enabled, any section with a `default` footer
+    // (such as Front Matter Persian-alpha pages) also needs an `even` footer so even pages
+    // (`ب`, `د`, ...) display page numbers properly.
+    if (style.editorial.evenAndOddHeaders && defaultFooterId && !hasEvenFooter) {
+      const defaultTarget = relMap.get(defaultFooterId);
+      if (defaultTarget) {
+        const srcZipPath = defaultTarget.startsWith('word/')
+          ? defaultTarget
+          : `word/${defaultTarget}`;
+        const srcFile = zip.file(srcZipPath);
+        if (srcFile) {
+          const srcXml = await srcFile.async('string');
+          const evenFileName = `footer_even_auto_${clonedFooterCounter++}.xml`;
+          const evenRelId = `rIdEvenFooterAuto${clonedFooterCounter}`;
+          const evenJc = isFooterOuter ? 'start' : null;
+          zip.file(`word/${evenFileName}`, updateParagraphJcAndStyle(srcXml, evenJc, false));
+
+          relsXml = relsXml.replace(
+            '</Relationships>',
+            `<Relationship Id="${evenRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="${evenFileName}"/></Relationships>`
+          );
+          relsModified = true;
+
+          if (ctXml && !ctXml.includes(`/word/${evenFileName}`)) {
+            ctXml = ctXml.replace(
+              '</Types>',
+              `<Override PartName="/word/${evenFileName}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>`
+            );
+            contentTypesModified = true;
+          }
+
+          nextSectXml = nextSectXml.replace(
+            /(<w:footerReference\b[^>]*w:type="default"[^>]*\/>)/,
+            `$1<w:footerReference w:type="even" r:id="${evenRelId}"/>`
+          );
+        }
+      }
+    }
+
+    if (nextSectXml !== sectXml) {
+      updatedDocXml = updatedDocXml.replace(sectXml, nextSectXml);
+    }
+  }
+
+  if (relsModified) {
+    zip.file('word/_rels/document.xml.rels', relsXml);
+  }
+  if (contentTypesModified && ctFile) {
+    zip.file('[Content_Types].xml', ctXml);
+  }
+
+  return updatedDocXml;
 }
 
 function upsertStyleDef(stylesXml: string, styleId: string, styleXml: string): string {
@@ -176,13 +397,13 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     Math.max(60, style.page.widthMm - style.page.marginsMm.inner - style.page.marginsMm.outer) *
       56.6929133858
   );
-
   const bodyFont = xmlEscape(style.fonts.body);
   const headingFont = xmlEscape(style.fonts.heading);
   const capFont = xmlEscape(style.fonts.caption);
   const bodyHalfPt = Math.round(style.body.fontSizePt * 2);
   const capHalfPt = Math.round(style.captionFontSizePt * 2);
-  const isBookEditorial = !style.editorial.chapterPrefixedCaptions && Boolean(style.headings.h4.colorHex);
+  const isBookEditorial =
+    !style.editorial.autoNumberHeadings && Boolean(style.headings.h4.colorHex);
 
   // 1. Ensure Normal style has <w:bidi/> in RTL documents
   if (isRtl) {
@@ -203,7 +424,7 @@ function enhanceStylesXml(stylesXml: string, style: BookStyleConfig): string {
     const hId = `Heading${idx + 1}`;
     const targetColor = (style.headings[key].colorHex || '000000').replace(/^#/, '');
     const hRegex = new RegExp(
-      `(<w:style\\b[^>]*w:styleId="${hId}"[^>]*>[\\s\\S]*?<\\/w:style>)`,
+      `<w:style\\b[^>]*w:styleId="${hId}"[^>]*>[\\s\\S]*?<\\/w:style>`,
       'g'
     );
     out = out.replace(hRegex, (block) => {
@@ -283,15 +504,19 @@ export async function postProcessDocxBlob(
   options: PostProcessOptions
 ): Promise<Blob> {
   const { style, uploadedFonts, referenceTemplate } = options;
-  const zip = await JSZip.loadAsync(await docxBlob.arrayBuffer());
+  const zip = await JSZip.loadAsync(docxBlob);
 
-  // 1. Update word/settings.xml for mirrorMargins & embedTrueTypeFonts
+  // 1. Update word/settings.xml for mirrorMargins, evenAndOddHeaders & embedTrueTypeFonts
   const settingsFile = zip.file('word/settings.xml');
   if (settingsFile) {
     let settingsXml = await settingsFile.async('string');
 
     if (style.page.mirrorMargins && !settingsXml.includes('<w:mirrorMargins')) {
       settingsXml = settingsXml.replace('</w:settings>', '<w:mirrorMargins/></w:settings>');
+    }
+
+    if (style.editorial.evenAndOddHeaders && !settingsXml.includes('<w:evenAndOddHeaders')) {
+      settingsXml = settingsXml.replace('</w:settings>', '<w:evenAndOddHeaders/></w:settings>');
     }
 
     const embeddableFonts = style.fonts.embedUploadedTrueType
@@ -323,7 +548,7 @@ export async function postProcessDocxBlob(
     zip.file('word/settings.xml', settingsXml);
   }
 
-  // 2. Post-process word/document.xml (Persian OMML, standalone math LTR/alignment, complex TOC \c, SEQ run styling)
+  // 2. Post-process word/document.xml (Persian OMML, standalone math, complex TOC \c, SEQ styling, Latin size scaling, mirrored headers/footers)
   const docFile = zip.file('word/document.xml');
   if (docFile) {
     let docXml = await docFile.async('string');
@@ -339,10 +564,22 @@ export async function postProcessDocxBlob(
     if (docXml.includes('w:instr="SEQ ')) {
       docXml = styleSeqFieldRuns(docXml, style);
     }
+    docXml = scaleEmbeddedLatinRuns(docXml, style, style.body.fontSizePt);
+    docXml = await fixMirroredHeadersAndFooters(zip, docXml, style);
     zip.file('word/document.xml', docXml);
   }
 
-  // 3. Inject/update RTL TOC, TableofFigures, Caption, Normal, and black Heading styles
+  // 2b. Scale embedded Latin runs inside word/footnotes.xml as well
+  const footnotesFile = zip.file('word/footnotes.xml');
+  if (footnotesFile) {
+    const fnXml = await footnotesFile.async('string');
+    zip.file(
+      'word/footnotes.xml',
+      scaleEmbeddedLatinRuns(fnXml, style, style.citations.footnoteFontSizePt)
+    );
+  }
+
+  // 3. Inject/update RTL TOC, TableofFigures, Caption, Normal, and Heading styles
   const stylesFile = zip.file('word/styles.xml');
   if (stylesFile && !referenceTemplate?.buffer) {
     const stylesXml = await stylesFile.async('string');

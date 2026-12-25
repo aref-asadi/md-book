@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOOK_TRANSLATION_TONES,
   buildBookChapterFileNames,
   buildBookMetaMd,
   buildBookTaskMd,
@@ -33,10 +34,11 @@ describe('githubWorkspace service', () => {
     });
   });
 
-  it('groups GitHub tree paths into projects, tracks allPaths for full deletion, and filters text files for copy', () => {
+  it('groups GitHub tree paths into projects, excludes glossary.md from Word output, and tracks allPaths for deletion', () => {
     const paths = [
       'workspace/README.md',
       'workspace/alpha-book/TASK.md',
+      'workspace/alpha-book/glossary.md',
       'workspace/alpha-book/00-meta.md',
       'workspace/alpha-book/chapters/10-ch10.md',
       'workspace/alpha-book/chapters/02-ch02.md',
@@ -57,14 +59,19 @@ describe('githubWorkspace service', () => {
     const book = projects.find((p) => p.slug === 'alpha-book')!;
     expect(book.hasTaskFile).toBe(true);
     expect(book.taskPath).toBe('workspace/alpha-book/TASK.md');
-    expect(book.allPaths).toHaveLength(9);
+    expect(book.glossaryPath).toBe('workspace/alpha-book/glossary.md');
+    expect(book.allPaths).toHaveLength(10);
+    // glossary.md must NEVER be concatenated into Word output
+    expect(book.outputMdPaths.some((p) => p.endsWith('glossary.md'))).toBe(false);
 
     const allBookFiles = listAllProjectFiles(book);
+    expect(allBookFiles.some((f) => f.relPath === 'glossary.md' && f.category === 'glossary')).toBe(true);
     expect(allBookFiles.some((f) => f.relPath === 'assets/cover.jpg' && f.category === 'asset')).toBe(true);
 
     const bookTextFiles = listProjectTextFiles(book);
     expect(bookTextFiles.map((f) => f.relPath)).toEqual([
       'TASK.md',
+      'glossary.md',
       '00-meta.md',
       'chapters/01-intro.md',
       'chapters/02-ch02.md',
@@ -79,21 +86,30 @@ describe('githubWorkspace service', () => {
     expect(listProjectTextFiles(thesis).some((f) => f.category === 'ref')).toBe(true);
   });
 
-  it('regenerates up-to-date TASK.md from existing Book and Research projects', () => {
+  it('regenerates up-to-date TASK.md with tone override and locks 00-meta.md for books', () => {
+    expect(BOOK_TRANSLATION_TONES).toHaveLength(3);
+
     const [book] = groupTreeEntriesIntoProjects([
       'workspace/liberty/00-meta.md',
       'workspace/liberty/sources/01-single-chapter-en.md',
       'workspace/liberty/assets/cover.jpeg',
       'workspace/liberty/assets/fig1.png',
     ]);
-    const bookMeta = `---\npreset: book-startuplab-editorial\ntitle: چپ و راست\nauthor: موری راتبارد\n---`;
-    const regenBookTask = buildTaskMdFromExistingProject(book, bookMeta, DEFAULT_GITHUB_CONFIG);
-    expect(regenBookTask).toContain('# مأموریت پروژه ترجمه کتاب: چپ و راست');
-    expect(regenBookTask).toContain('موری راتبارد');
-    expect(regenBookTask).toContain('sources/01-single-chapter-en.md');
-    expect(regenBookTask).toContain('chapters/01-single-chapter.md');
-    expect(regenBookTask).toContain('assets/fig1.png');
-    expect(regenBookTask).not.toContain('assets/cover.jpeg');
+    const bookMeta = `---\npreset: book-startuplab-editorial\ntitle: چپ و راست\nauthor: موری راتبارد\ntranslation_tone: analytical\n---`;
+    const regenDefault = buildTaskMdFromExistingProject(book, bookMeta, DEFAULT_GITHUB_CONFIG);
+    expect(regenDefault).toContain('فکری و تحلیلی');
+    expect(regenDefault).toContain('فایل `00-meta.md` کاملاً قفل و نهایی است');
+    expect(regenDefault).toContain('glossary.md');
+    expect(regenDefault).toContain('کامل و بدون حذفیات');
+
+    const regenModern = buildTaskMdFromExistingProject(
+      book,
+      bookMeta,
+      DEFAULT_GITHUB_CONFIG,
+      'modern-business'
+    );
+    expect(regenModern).toContain('کسب‌وکار و مدرن');
+    expect(regenModern).toContain('ژورنالیستی');
 
     const [thesis] = groupTreeEntriesIntoProjects([
       'workspace/my-thesis/00-meta.md',
@@ -109,7 +125,7 @@ describe('githubWorkspace service', () => {
     expect(regenThesisTask).toContain('assets/chart1.png');
   });
 
-  it('builds Markdown-only Book & Proposal-driven Research TASK.md with -en.md to .md mapping', () => {
+  it('builds Markdown-only Book & Proposal-driven Research TASK.md with -en.md to .md mapping and locked 00-meta.md', () => {
     expect(DOCLING_BATCH_COMMAND).toContain('docling .');
     expect(DOCLING_BATCH_COMMAND).toContain('--output .');
     expect(slugifyProjectName('More Money Than God!')).toBe('more-money-than-god');
@@ -118,13 +134,16 @@ describe('githubWorkspace service', () => {
       title: 'پول بیشتر از خدا',
       author: 'سباستین ملابی',
       coverAssetPath: 'assets/cover.jpg',
+      translationTone: 'narrative',
     });
     expect(bookMeta).toContain('preset: book-startuplab-editorial');
     expect(bookMeta).toContain('cover_image: assets/cover.jpg');
+    expect(bookMeta).toContain('translation_tone: narrative');
 
     const bookTask = buildBookTaskMd({
       slug: 'more-money-than-god',
       title: 'پول بیشتر از خدا',
+      translationTone: 'narrative',
       chapters: [
         {
           index: 1,
@@ -136,8 +155,10 @@ describe('githubWorkspace service', () => {
       assetFileNames: ['fig1.png'],
       repoCfg: DEFAULT_GITHUB_CONFIG,
     });
+    expect(bookTask).toContain('روایی و عمومی');
     expect(bookTask).toContain('sources/01-single-chapter-en.md');
     expect(bookTask).toContain('chapters/01-single-chapter.md');
+    expect(bookTask).toContain('به هیچ وجه `00-meta.md` را ویرایش');
     expect(bookTask).not.toMatch(/\.pdf/i);
     expect(bookTask).toContain('assets/fig1.png');
 
@@ -161,5 +182,6 @@ describe('githubWorkspace service', () => {
     const prompt = buildShortAgentPrompt(DEFAULT_GITHUB_CONFIG, 'my-thesis');
     expect(prompt).toContain('contrarianist/md-book');
     expect(prompt).toContain('aref-asadi/md-book');
+    expect(prompt).toContain('00-meta.md');
   });
 });
