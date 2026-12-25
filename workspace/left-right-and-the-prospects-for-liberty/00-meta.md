@@ -1,5 +1,15 @@
-# چپ، راست و چشم‌انداز آزادی
+---
+preset: book-startuplab-editorial
+title: چپ، راست و چشم‌انداز آزادی
+author: موری ان. روتبارد
+publisher: پاب‌لب
+year: ۱۴۰۵
+cover_image: assets/cover.jpeg
+cover_full_image: true
+toc: true
+---
 
-**نویسنده:** موری ان. روتبارد (Murray N. Rothbard)  
-**زبان اصلی:** انگلیسی (انتشار نخست در *Left and Right*، بهار ۱۹۶۵، صص ۴–۲۲)  
-**قالب:** `md-book` (پاب‌لب)
+:::colophon
+تهیه، ویراست و صفحه‌آرایی: عارف اسدی (aref@startuplab.site)
+وب‌سایت: www.startuplab.site | کانال تلگرام: @startuplabinternational
+:::
