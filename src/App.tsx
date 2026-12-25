@@ -3,6 +3,7 @@ import {
   Archive,
   BookOpen,
   Download,
+  FolderGit2,
   FolderInput,
   PanelRightClose,
   PanelRightOpen,
@@ -41,6 +42,7 @@ import {
   loadWorkspaceDocument,
   type WorkspaceDocEntry,
 } from './services/workspaceLoader';
+import type { LoadedGitHubProject } from './services/githubWorkspace';
 import { createDefaultProject } from './data/defaultProject';
 import { compileProjectToDocx } from './engine/docxCompiler';
 import { importDocxToMarkdown } from './engine/docxImporter';
@@ -55,8 +57,9 @@ import { BUILTIN_PRESETS, getPresetById } from './presets';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor';
 import { DocumentOutline, type OutlineItem } from './components/DocumentOutline';
-import { BookPreview } from './components/BookPreview';
 import { InspectorSidebar } from './components/InspectorSidebar';
+import { WorkspaceStudioModal } from './components/WorkspaceStudioModal';
+import './styles/studio-lite.css';
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -73,8 +76,11 @@ export const App: React.FC = () => {
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [project, setProject] = useState<BookProject>(() => createDefaultProject());
   const [includeToc, setIncludeToc] = useState(true);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 900 : false
+  );
   const [showOutline, setShowOutline] = useState(false);
+  const [studioModalOpen, setStudioModalOpen] = useState(false);
   const [uploadedFonts, setUploadedFonts] = useState<FontAsset[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [customPresets, setCustomPresets] = useState<TypographyPreset[]>([]);
@@ -88,64 +94,95 @@ export const App: React.FC = () => {
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
 
+  const openMergedProjectInEditor = async (opts: {
+    id: string;
+    label: string;
+    markdown: string;
+    bibtex: string;
+    images: Array<{ file: File; path: string }>;
+    fileCount: number;
+    sourceLabel: string;
+  }) => {
+    for (const img of opts.images) {
+      await uploadMediaFile(img.file, img.path);
+    }
+    if (opts.images.length > 0) {
+      setMediaAssets(await listMediaAssets());
+    }
+
+    const { meta } = parseExtendedFrontmatter(opts.markdown);
+    const matchedPreset = meta.preset
+      ? BUILTIN_PRESETS.find((pr) => pr.id === meta.preset)
+      : undefined;
+    const basePreset = matchedPreset ?? getPresetById(project.activePresetId);
+    const docTitle = meta.title || opts.label;
+
+    const nextProject: BookProject = {
+      ...createDefaultProject(),
+      id: opts.id,
+      name: docTitle,
+      updatedAt: new Date().toISOString(),
+      markdown: opts.markdown,
+      bibtex: opts.bibtex,
+      activePresetId: basePreset.id,
+      style: structuredClone(basePreset.config),
+      cover: {
+        enabled: true,
+        title: docTitle,
+        author: meta.author ?? '',
+        year: meta.year ?? '',
+      },
+    };
+
+    await saveProject(nextProject);
+    setProjects((prev) => {
+      const exists = prev.some((p) => p.id === opts.id);
+      return exists
+        ? prev.map((p) => (p.id === opts.id ? nextProject : p))
+        : [nextProject, ...prev];
+    });
+    setProject(nextProject);
+
+    const extras: string[] = [];
+    if (opts.fileCount > 1) extras.push(`${opts.fileCount} بخش`);
+    if (opts.images.length > 0) extras.push(`${opts.images.length} تصویر`);
+    if (opts.bibtex.trim()) extras.push('منابع');
+    setStatusMsg(
+      `«${docTitle}» از ${opts.sourceLabel} بارگذاری شد${extras.length > 0 ? ` (${extras.join('، ')})` : ''}.`
+    );
+  };
+
   const handleLoadWorkspaceDoc = async (entry: WorkspaceDocEntry) => {
     try {
-      setStatusMsg(`در حال بارگذاری «${entry.label}» از دایرکتوری workspace...`);
+      setStatusMsg(`در حال بارگذاری «${entry.label}»...`);
       const loaded = await loadWorkspaceDocument(entry);
-
-      for (const img of loaded.images) {
-        await uploadMediaFile(img.file, img.path);
-      }
-      if (loaded.images.length > 0) {
-        setMediaAssets(await listMediaAssets());
-      }
-
-      const { meta } = parseExtendedFrontmatter(loaded.markdown);
-      const matchedPreset = meta.preset
-        ? BUILTIN_PRESETS.find((pr) => pr.id === meta.preset)
-        : undefined;
-      const basePreset = matchedPreset ?? getPresetById(project.activePresetId);
-      const docTitle = meta.title || entry.label;
-      const wsProjectId = `ws:${entry.id}`;
-
-      const nextProject: BookProject = {
-        ...createDefaultProject(),
-        id: wsProjectId,
-        name: docTitle,
-        updatedAt: new Date().toISOString(),
+      await openMergedProjectInEditor({
+        id: `ws:${entry.id}`,
+        label: entry.label,
         markdown: loaded.markdown,
         bibtex: loaded.bibtex,
-        activePresetId: basePreset.id,
-        style: structuredClone(basePreset.config),
-        cover: {
-          enabled: true,
-          title: docTitle,
-          author: meta.author ?? '',
-          year: meta.year ?? '',
-        },
-      };
-
-      await saveProject(nextProject);
-      setProjects((prev) => {
-        const exists = prev.some((p) => p.id === wsProjectId);
-        return exists
-          ? prev.map((p) => (p.id === wsProjectId ? nextProject : p))
-          : [nextProject, ...prev];
+        images: loaded.images,
+        fileCount: entry.fileCount,
+        sourceLabel: 'workspace',
       });
-      setProject(nextProject);
-
-      const extras: string[] = [];
-      if (loaded.images.length > 0) extras.push(`${loaded.images.length} تصویر`);
-      if (loaded.bibtex.trim()) extras.push('فایل منابع');
-      setStatusMsg(
-        `«${docTitle}» از workspace بارگذاری شد${extras.length > 0 ? ` (${extras.join('، ')})` : ''}.`
-      );
     } catch (err) {
       console.error(err);
       setStatusMsg(
         err instanceof Error ? err.message : 'خطا در بارگذاری فایل از دایرکتوری workspace.'
       );
     }
+  };
+
+  const handleLoadGitHubProject = async (loaded: LoadedGitHubProject) => {
+    await openMergedProjectInEditor({
+      id: `gh:${loaded.project.slug}`,
+      label: loaded.project.slug,
+      markdown: loaded.markdown,
+      bibtex: loaded.bibtex,
+      images: loaded.images,
+      fileCount: loaded.project.outputMdPaths.length,
+      sourceLabel: 'گیت‌هاب (زنده)',
+    });
   };
 
   useEffect(() => {
@@ -272,15 +309,6 @@ export const App: React.FC = () => {
 
   const handleJumpToOutlineItem = (item: OutlineItem) => {
     editorRef.current?.scrollToLine(item.lineNumber);
-    if (item.previewHeadingIndex >= 0) {
-      const headings = document.querySelectorAll(
-        '.preview-content h1, .preview-content h2, .preview-content h3, .preview-content h4'
-      );
-      const target = headings[item.previewHeadingIndex];
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }
   };
 
   const handleCreateNewProject = async () => {
@@ -477,6 +505,17 @@ export const App: React.FC = () => {
           <BookOpen size={20} color="#2563eb" />
           <span>md-book</span>
 
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#1d4ed8', fontWeight: 600 }}
+            onClick={() => setStudioModalOpen(true)}
+            title="ساخت پروژه کتاب/تحقیق، آپلود فصل‌ها و بارگذاری زنده خروجی ایجنت از گیت‌هاب"
+          >
+            <FolderGit2 size={15} />
+            <span>پروژه‌های گیت‌هاب</span>
+          </button>
+
           <select
             className="project-select"
             value={project.id}
@@ -496,7 +535,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-sm"
-            title="سند جدید"
+            title="سند جدید محلی"
             onClick={handleCreateNewProject}
           >
             <Plus size={14} />
@@ -522,17 +561,22 @@ export const App: React.FC = () => {
                 if (target) handleLoadWorkspaceDoc(target);
               }}
               aria-label="باز کردن از دایرکتوری workspace"
-              title="اسناد آماده شده توسط ایجنت در پوشه workspace/ ریپو"
+              title="اسناد موجود در بیلد فعلی"
             >
               <option value="">
-                📂 خروجی ایجنت ({workspaceDocs.length.toLocaleString('fa-IR')})
+                📂 workspace محلی ({workspaceDocs.length.toLocaleString('fa-IR')})
               </option>
-              {workspaceDocs.map((doc) => (
-                <option key={doc.id} value={doc.id}>
-                  {doc.label}
-                  {doc.imageCount > 0 ? ` (${doc.imageCount} تصویر)` : ''}
-                </option>
-              ))}
+              {workspaceDocs.map((doc) => {
+                const details: string[] = [];
+                if (doc.fileCount > 1) details.push(`${doc.fileCount} بخش`);
+                if (doc.imageCount > 0) details.push(`${doc.imageCount} تصویر`);
+                return (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.label}
+                    {details.length > 0 ? ` (${details.join('، ')})` : ''}
+                  </option>
+                );
+              })}
             </select>
           )}
 
@@ -768,9 +812,14 @@ export const App: React.FC = () => {
             />
           </div>
         </section>
-
-        <BookPreview project={project} includeToc={includeToc} mediaAssets={mediaAssets} />
       </main>
+
+      <WorkspaceStudioModal
+        open={studioModalOpen}
+        onClose={() => setStudioModalOpen(false)}
+        onLoadProject={handleLoadGitHubProject}
+        onNotify={(msg) => setStatusMsg(msg)}
+      />
 
       <footer className="statusbar">
         <span>کلمات: {docStats.words.toLocaleString('fa-IR')}</span>

@@ -1,16 +1,18 @@
 /// <reference types="vite/client" />
 
 export interface WorkspaceDocEntry {
-  /** Stable slug ID (e.g. "sample-publab" or "my-thesis") */
+  /** Stable slug ID (e.g. "sample-publab" or "more-money-than-god") */
   id: string;
   /** Display label in the workspace selector */
   label: string;
-  /** Glob path to the markdown file (e.g. "/workspace/sample-publab/index.md") */
-  mdPath: string;
+  /** Ordered list of glob paths to markdown files belonging to this project */
+  mdPaths: string[];
   /** Parent directory path ending with "/" (e.g. "/workspace/sample-publab/") */
   dirPath: string;
   /** Optional path to a sibling references.json or references.bib */
   refPath?: string;
+  /** Number of markdown files (chapters/parts) in this project */
+  fileCount: number;
   /** Number of image assets bundled under this document's directory */
   imageCount: number;
 }
@@ -43,10 +45,16 @@ const workspaceImageModules = import.meta.glob(
   }
 ) as Record<string, () => Promise<string>>;
 
-function isGuideOrPromptFile(mdPath: string): boolean {
+function isIgnoredWorkspaceMd(mdPath: string): boolean {
+  if (/\/sources\//i.test(mdPath)) return true;
   const base = mdPath.split('/').pop() ?? '';
   const upper = base.toUpperCase();
-  return upper === 'README.MD' || upper.startsWith('PROMPT');
+  return (
+    upper === 'README.MD' ||
+    upper === 'TASK.MD' ||
+    upper === 'NOTES.MD' ||
+    upper.startsWith('PROMPT')
+  );
 }
 
 function inferMimeType(path: string): string {
@@ -58,44 +66,71 @@ function inferMimeType(path: string): string {
   return 'image/jpeg';
 }
 
+function compareChapterPaths(a: string, b: string): number {
+  const aBase = (a.split('/').pop() ?? '').toLowerCase();
+  const bBase = (b.split('/').pop() ?? '').toLowerCase();
+  const priority = (name: string) => {
+    if (name === 'index.md' || name === 'main.md') return 0;
+    if (/^(?:00|meta|frontmatter)/.test(name)) return 1;
+    return 2;
+  };
+  const pa = priority(aBase);
+  const pb = priority(bBase);
+  if (pa !== pb) return pa - pb;
+  return aBase.localeCompare(bBase, 'en', { numeric: true, sensitivity: 'base' });
+}
+
 export function listWorkspaceDocuments(): WorkspaceDocEntry[] {
-  const mdKeys = Object.keys(workspaceMarkdownModules).filter((p) => !isGuideOrPromptFile(p));
-  const refKeys = Object.keys(workspaceRefModules);
-  const imgKeys = Object.keys(workspaceImageModules);
+  const mdKeys = Object.keys(workspaceMarkdownModules).filter((p) => !isIgnoredWorkspaceMd(p));
+  const refKeys = Object.keys(workspaceRefModules).filter((p) => !/\/sources\//i.test(p));
+  const imgKeys = Object.keys(workspaceImageModules).filter((p) => !/\/sources\//i.test(p));
 
-  const entries: WorkspaceDocEntry[] = mdKeys.map((mdPath) => {
-    const relFromWorkspace = mdPath.replace(/^\/workspace\//, '');
-    const parts = relFromWorkspace.split('/');
-    const dirPath =
-      parts.length > 1
-        ? `/workspace/${parts.slice(0, -1).join('/')}/`
-        : '/workspace/';
-    const fileBase = parts[parts.length - 1].replace(/\.md$/i, '');
+  const groupedByProject = new Map<string, { dirPath: string; mdPaths: string[]; isNested: boolean }>();
 
-    const isNested = parts.length > 1;
-    const id = isNested
-      ? fileBase.toLowerCase() === 'index' || fileBase.toLowerCase() === 'main'
-        ? parts.slice(0, -1).join('/')
-        : `${parts.slice(0, -1).join('/')}/${fileBase}`
-      : fileBase;
+  for (const mdPath of mdKeys) {
+    const rel = mdPath.replace(/^\/workspace\//, '');
+    const parts = rel.split('/');
 
-    const refPath = isNested
-      ? refKeys.find((r) => r.startsWith(dirPath))
-      : refKeys.find((r) => r === `/workspace/${fileBase}.json` || r === `/workspace/${fileBase}.bib`);
+    if (parts.length > 1) {
+      const slug = parts[0];
+      const dirPath = `/workspace/${slug}/`;
+      const existing = groupedByProject.get(slug);
+      if (existing) {
+        existing.mdPaths.push(mdPath);
+      } else {
+        groupedByProject.set(slug, { dirPath, mdPaths: [mdPath], isNested: true });
+      }
+    } else {
+      const fileBase = parts[0].replace(/\.md$/i, '');
+      groupedByProject.set(fileBase, {
+        dirPath: '/workspace/',
+        mdPaths: [mdPath],
+        isNested: false,
+      });
+    }
+  }
 
-    const matchingImages = isNested
-      ? imgKeys.filter((img) => img.startsWith(dirPath))
+  const entries: WorkspaceDocEntry[] = [];
+  for (const [slug, group] of groupedByProject.entries()) {
+    const sortedMdPaths = [...group.mdPaths].sort(compareChapterPaths);
+    const refPath = group.isNested
+      ? refKeys.find((r) => r.startsWith(group.dirPath))
+      : refKeys.find((r) => r === `/workspace/${slug}.json` || r === `/workspace/${slug}.bib`);
+
+    const matchingImages = group.isNested
+      ? imgKeys.filter((img) => img.startsWith(group.dirPath))
       : imgKeys.filter((img) => img.startsWith('/workspace/assets/'));
 
-    return {
-      id,
-      label: id,
-      mdPath,
-      dirPath,
+    entries.push({
+      id: slug,
+      label: slug,
+      mdPaths: sortedMdPaths,
+      dirPath: group.dirPath,
       refPath,
+      fileCount: sortedMdPaths.length,
       imageCount: matchingImages.length,
-    };
-  });
+    });
+  }
 
   return entries.sort((a, b) => a.label.localeCompare(b.label, 'fa'));
 }
@@ -103,12 +138,19 @@ export function listWorkspaceDocuments(): WorkspaceDocEntry[] {
 export async function loadWorkspaceDocument(
   entry: WorkspaceDocEntry
 ): Promise<LoadedWorkspaceDocument> {
-  const mdLoader = workspaceMarkdownModules[entry.mdPath];
-  if (!mdLoader) {
-    throw new Error(`فایل ${entry.mdPath} در دایرکتوری workspace پیدا نشد.`);
+  if (entry.mdPaths.length === 0) {
+    throw new Error(`هیچ فایل Markdown در پروژه «${entry.label}» پیدا نشد.`);
   }
 
-  const markdown = await mdLoader();
+  const chunks: string[] = [];
+  for (const mdPath of entry.mdPaths) {
+    const loader = workspaceMarkdownModules[mdPath];
+    if (!loader) continue;
+    const raw = (await loader()).trim();
+    if (raw) chunks.push(raw);
+  }
+  const markdown = chunks.join('\n\n') + '\n';
+
   let bibtex = '';
   if (entry.refPath && workspaceRefModules[entry.refPath]) {
     bibtex = await workspaceRefModules[entry.refPath]();
@@ -116,7 +158,8 @@ export async function loadWorkspaceDocument(
 
   const isNested = entry.dirPath !== '/workspace/';
   const imgKeys = Object.keys(workspaceImageModules).filter((img) =>
-    isNested ? img.startsWith(entry.dirPath) : img.startsWith('/workspace/assets/')
+    !/\/sources\//i.test(img) &&
+    (isNested ? img.startsWith(entry.dirPath) : img.startsWith('/workspace/assets/'))
   );
 
   const images: Array<{ file: File; path: string }> = [];
