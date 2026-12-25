@@ -115,6 +115,31 @@ export function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+/**
+ * Generates clean, non-duplicated book source & target chapter file names:
+ * e.g. `01-single-chapter.md` or `01-single-chapter-en.md` at index 1 ->
+ *   sourceFileName: `01-single-chapter-en.md`
+ *   targetMdFileName: `01-single-chapter.md`
+ */
+export function buildBookChapterFileNames(
+  index: number,
+  originalFileName: string
+): { sourceFileName: string; targetMdFileName: string } {
+  const sanitized = sanitizeFileName(originalFileName);
+  const dotIdx = sanitized.lastIndexOf('.');
+  const rawBase = dotIdx > 0 ? sanitized.slice(0, dotIdx) : sanitized;
+  const cleanBase =
+    rawBase
+      .replace(/^\d+[-_.\s]+/, '')
+      .replace(/[-_]en$/i, '')
+      .replace(/^-+|-+$/g, '') || `ch${pad2(index)}`;
+  const prefix = pad2(index);
+  return {
+    sourceFileName: `${prefix}-${cleanBase}-en.md`,
+    targetMdFileName: `${prefix}-${cleanBase}.md`,
+  };
+}
+
 export function isTextReadablePath(repoPath: string): boolean {
   return /\.(md|markdown|txt|json|bib|csv|tsv|yaml|yml)$/i.test(repoPath);
 }
@@ -568,7 +593,7 @@ export function buildBookTaskMd(opts: {
               `| ${pad2(ch.index)} | ${ch.label} | \`sources/${ch.sourceFileName}\` | \`chapters/${ch.targetMdFileName}\` |`
           )
           .join('\n')
-      : '| 01 | کل کتاب | `sources/` | `chapters/01-ch01.md` و فصل‌های بعدی |';
+      : '| 01 | کل کتاب | `sources/01-chapter-en.md` | `chapters/01-chapter.md` |';
 
   const assetsSection =
     opts.assetFileNames && opts.assetFileNames.length > 0
@@ -585,13 +610,13 @@ export function buildBookTaskMd(opts: {
     '',
     `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
     opts.author?.trim() ? `- **نویسنده:** ${opts.author.trim()}` : '',
-    '- **هدف:** ترجمه کامل، روان و وفادارِ تمام فایل‌های منبع (خروجی Markdown از Docling در `sources/`) به فارسی — بدون هیچ‌گونه حذف یا خلاصه‌سازی — و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
+    '- **هدف:** ترجمه کامل، روان و وفادارِ تمام فایل‌های منبع Markdown (متن اصلی انگلیسی در `sources/`) به فارسی — بدون هیچ‌گونه حذف یا خلاصه‌سازی — و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## نقشه فایل‌های منبع و خروجی',
-    '> **ملاک نهایی:** فایل‌های واقعی موجود در پوشه `sources/` در لحظه اجرا ملاک هستند؛ اگر بعداً فایلی جایگزین، اضافه یا حذف شده بود، بدون توقف مطابق فایل‌های فعلیِ `sources/` عمل کن و خروجی متناظر هر فایل را با همان نام و ترتیب عددی در `chapters/` ذخیره کن.',
+    '> **قرارداد نام‌گذاری و ملاک نهایی:** تمام فایل‌های ورودی در `sources/` به فرمت Markdown (`.md`) و با پسوند `-en.md` هستند (مثل `sources/01-single-chapter-en.md`). خروجی ترجمه‌شده هر فایل باید با همان نام و بدون `-en` در پوشه `chapters/` ذخیره شود (مثل `chapters/01-single-chapter.md`). فایل‌های واقعی موجود در `sources/` در لحظه اجرا ملاک نهایی هستند.',
     '',
-    '| ردیف | عنوان بخش/فصل | فایل منبع (Markdown) | فایل خروجی |',
+    '| ردیف | عنوان بخش/فصل | فایل منبع انگلیسی (`.md`) | فایل خروجی فارسی (`.md`) |',
     '|---|---|---|---|',
     chapterRows,
     assetsSection,
@@ -600,7 +625,7 @@ export function buildBookTaskMd(opts: {
     '- تمام فایل‌های داخل `chapters/` به‌صورت خودکار و به ترتیب عددی در اپلیکیشن به هم متصل می‌شوند.',
     '- **سلسله‌مراتب تیترها:** جداکننده بخش با `:::part بخش اول` (بدون `#` داخل بلوک)؛ پیشگفتار/پیوست با `#`؛ عنوان فصل با `## فصل اول` و خط بعد عنوان فصل؛ زیرعنوان‌های داخل متن با `###` (راست‌چین و خارج از فهرست مطالب).',
     '- **بلوک‌ها و المان‌ها:** نقل‌قول آغاز فصل با `:::epigraph`، نقل‌قول داخل متن با `>`، جداکننده صحنه با `---`، جدول با سینتکس استاندارد Markdown (و در صورت داشتن عنوان، یک خط قبلش `جدول: عنوان`)، و پاورقی‌ها با پیشوند شماره فصل (مثل `[^c1-1]`) تا بین فایل‌ها تداخل نکنند.',
-    '- **تصاویر:** تصاویر استخراج‌شده توسط Docling در `assets/` قرار دارند؛ مسیرهای تصویر موجود در فایل‌های منبع را به `![توضیح فارسی](assets/file.png)` اصلاح و ترجمه کن (پیشوند «شکل ۱» خودکار ساخته می‌شود).',
+    '- **تصاویر:** تصاویر استخراج‌شده در `assets/` قرار دارند؛ مسیرهای تصویر موجود در فایل‌های منبع را به `![توضیح فارسی](assets/file.png)` اصلاح و ترجمه کن (پیشوند «شکل ۱» خودکار ساخته می‌شود).',
     '',
     '## گردش کار گیت و محدوده تغییرات',
     `- **محدوده مجاز:** هیچ فایلی خارج از \`workspace/${opts.slug}/\` را تغییر نده.`,
@@ -641,12 +666,12 @@ export function buildResearchTaskMd(opts: {
 }): string {
   const proposalLine = opts.proposalFileName
     ? `- \`sources/${opts.proposalFileName}\``
-    : '- (فایل پروپوزال در پوشه `sources/` قرار دارد.)';
+    : '- (فایل Markdown پروپوزال در پوشه `sources/` قرار دارد.)';
 
   const materialsList =
     opts.materialFileNames.length > 0
       ? opts.materialFileNames.map((f) => `- \`sources/materials/${f}\``).join('\n')
-      : '- (در صورت وجود، فایل‌های داده و خروجی‌ها در `sources/materials/` قرار دارند.)';
+      : '- (در صورت وجود، فایل‌های متنی/داده در `sources/materials/` قرار دارند.)';
 
   const assetsSection =
     opts.assetFileNames && opts.assetFileNames.length > 0
@@ -662,11 +687,11 @@ export function buildResearchTaskMd(opts: {
     `# مأموریت نگارش گزارش پایان‌نامه: ${opts.slug}`,
     '',
     `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
-    '- **هدف:** نگارش کامل، علمی و یکپارچه گزارش پایان‌نامه (مطابق استاندارد دانشگاه علوم پزشکی البرز) صرفاً بر اساس **فایل پروپوزال** و **متریال‌ها/خروجی‌های پژوهش** (تبدیل‌شده به Markdown با Docling در `sources/`)، به همراه Deep Research برای بسط علمی و به‌روزرسانی مستندات.',
+    '- **هدف:** نگارش کامل، علمی و یکپارچه گزارش پایان‌نامه (مطابق استاندارد دانشگاه علوم پزشکی البرز) صرفاً بر اساس **فایل پروپوزال** و **متریال‌ها/خروجی‌های پژوهش** (فایل‌های Markdown در `sources/`)، به همراه Deep Research برای بسط علمی و به‌روزرسانی مستندات.',
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## ورودی‌های پروژه',
-    '> **ملاک نهایی:** تمام فایل‌های فعلی موجود در `sources/` و `assets/` در لحظه اجرا ملاک هستند.',
+    '> **ملاک نهایی:** تمام فایل‌های Markdown/متنی موجود در `sources/` و تصاویر موجود در `assets/` در لحظه اجرا ملاک هستند.',
     '',
     '### ۱. فایل پروپوزال پژوهش',
     proposalLine,

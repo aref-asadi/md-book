@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildBookChapterFileNames,
   buildBookMetaMd,
   buildBookTaskMd,
   buildResearchMetaMd,
@@ -245,9 +246,16 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       for (const f of sorted) {
         const isImg = isImageFile(f.name);
         const subFolder = isImg ? 'assets' : 'sources';
-        const cleanName = isImg
-          ? sanitizeFileName(f.name)
-          : `${pad2(nextIdx++)}-${sanitizeFileName(f.name)}`;
+        let cleanName: string;
+        if (isImg) {
+          cleanName = sanitizeFileName(f.name);
+        } else if (/\.(md|markdown|txt)$/i.test(f.name)) {
+          cleanName = buildBookChapterFileNames(nextIdx++, f.name).sourceFileName;
+        } else {
+          const san = sanitizeFileName(f.name);
+          const stripped = san.replace(/^\d+[-_.\s]+/, '');
+          cleanName = `${pad2(nextIdx++)}-${stripped || san}`;
+        }
         const repoPath = `workspace/${proj.slug}/${subFolder}/${cleanName}`;
         const buf = await f.arrayBuffer();
         await uploadFileToGitHub(cfg, repoPath, buf, `chore(workspace): add ${cleanName} to ${proj.slug}`);
@@ -269,7 +277,12 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
     const items: QueuedChapterFile[] = sorted.map((file, i) => ({
       id: `${Date.now()}-${i}-${file.name}`,
       file,
-      label: file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim(),
+      label: file.name
+        .replace(/\.[^.]+$/, '')
+        .replace(/^\d+[-_.\s]+/, '')
+        .replace(/[-_]en$/i, '')
+        .replace(/[-_]+/g, ' ')
+        .trim(),
     }));
     setChapterQueue((prev) => [...prev, ...items]);
   };
@@ -342,23 +355,26 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
         for (let idx = 0; idx < chapterQueue.length; idx++) {
           const item = chapterQueue[idx];
           const num = idx + 1;
-          const cleanSource = `${pad2(num)}-${sanitizeFileName(item.file.name)}`;
-          const baseNoExt = sanitizeFileName(item.file.name).replace(/\.[^.]+$/, '');
-          const targetMd = `${pad2(num)}-${baseNoExt || `ch${pad2(num)}`}.md`;
+          const { sourceFileName, targetMdFileName } = buildBookChapterFileNames(
+            num,
+            item.file.name
+          );
 
-          setCreatingProgress(`در حال آپلود فصل ${num} از ${chapterQueue.length} (${item.file.name})...`);
+          setCreatingProgress(
+            `در حال آپلود فصل ${num} از ${chapterQueue.length} (${sourceFileName})...`
+          );
           await uploadFileToGitHub(
             cfg,
-            `workspace/${finalSlug}/sources/${cleanSource}`,
+            `workspace/${finalSlug}/sources/${sourceFileName}`,
             await item.file.arrayBuffer(),
-            `feat(workspace): upload source ${cleanSource} for ${finalSlug}`
+            `feat(workspace): upload source ${sourceFileName} for ${finalSlug}`
           );
 
           chapterSpecs.push({
             index: num,
             label: item.label.trim() || `بخش ${num}`,
-            sourceFileName: cleanSource,
-            targetMdFileName: targetMd,
+            sourceFileName,
+            targetMdFileName,
           });
         }
 
@@ -398,7 +414,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           const ext = proposalFile.name.includes('.')
             ? `.${proposalFile.name.split('.').pop()!.toLowerCase()}`
             : '.md';
-          proposalName = `proposal${ext}`;
+          proposalName = `proposal${ext === '.markdown' ? '.md' : ext}`;
           setCreatingProgress(`در حال آپلود فایل پروپوزال (${proposalFile.name})...`);
           await uploadFileToGitHub(
             cfg,
@@ -424,9 +440,11 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
             );
             uploadedAssets.push(cleanImg);
           } else {
-            const cleanName = `${pad2(matIdx++)}-${sanitizeFileName(f.name)}`;
+            const san = sanitizeFileName(f.name);
+            const stripped = san.replace(/^\d+[-_.\s]+/, '');
+            const cleanName = `${pad2(matIdx++)}-${stripped || san}`;
             setCreatingProgress(
-              `در حال آپلود متریال/نتایج ${idx + 1} از ${materialFiles.length} (${f.name})...`
+              `در حال آپلود متریال/نتایج ${idx + 1} از ${materialFiles.length} (${cleanName})...`
             );
             await uploadFileToGitHub(
               cfg,
@@ -614,6 +632,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                               <input
                                 type="file"
                                 multiple
+                                accept=".md,.markdown,.txt,.csv,.json,.bib,image/*"
                                 style={{ display: 'none' }}
                                 onChange={(e) => {
                                   handleQuickAddSourceFiles(proj, e.target.files);
@@ -627,7 +646,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                         {isExpanded && (
                           <div className="ws-files-drawer">
                             <div className="ws-files-drawer-hint">
-                              مدیریت فایل‌های پروژه: می‌توانید محتوای فایل‌های Markdown/متنی را کپی یا مشاهده کنید، یا هر فایل اضافی (مثل PDF قدیمی یا تصویر) را مستقیم از گیت‌هاب حذف کنید.
+                              مدیریت فایل‌های پروژه: می‌توانید محتوای فایل‌های Markdown/متنی را کپی یا مشاهده کنید، یا هر فایل اضافی را مستقیم از گیت‌هاب حذف کنید.
                             </div>
                             {allFiles.length === 0 ? (
                               <div style={{ fontSize: 12, color: '#64748b' }}>
@@ -758,7 +777,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
               <div className="ws-docling-bar">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#334155' }}>
                   <Terminal size={14} color="#2563eb" />
-                  <span>تبدیل یکجای همه PDFهای پوشه فعلی با Docling (خروجی هم‌نام در همان پوشه):</span>
+                  <span>تبدیل یکجای همه فایل‌های پوشه با Docling (خروجی `.md` هم‌نام در همان پوشه):</span>
                 </div>
                 <div className="ws-docling-cmd-row">
                   <code dir="ltr">{DOCLING_BATCH_COMMAND}</code>
@@ -838,14 +857,14 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
                   <div className="ws-upload-box">
                     <div className="ws-upload-header">
-                      <strong>۲. فایل‌های فصل‌های کتاب (خروجی Markdown از Docling)</strong>
+                      <strong>۲. فایل‌های فصل‌های کتاب (فقط Markdown — خروجی Docling)</strong>
                       <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
                         <Upload size={13} />
                         <span>انتخاب فایل‌های فصل (.md / .txt)</span>
                         <input
                           type="file"
                           multiple
-                          accept=".md,.markdown,.txt,.docx,.pdf"
+                          accept=".md,.markdown,.txt"
                           style={{ display: 'none' }}
                           onChange={(e) => {
                             handleAddBookChapters(e.target.files);
@@ -855,61 +874,68 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                       </label>
                     </div>
                     <p style={{ fontSize: 11.5, color: '#64748b', margin: '4px 0 8px' }}>
-                      فایل‌ها به‌صورت خودکار شماره‌گذاری (<code>01-</code>، <code>02-</code>، ...) و در <code>sources/</code> ذخیره می‌شوند. می‌توانید ترتیب و عنوان هر فصل را تنظیم کنید:
+                      منابع با پسوند <code>-en.md</code> در <code>sources/</code> ذخیره می‌شوند (مثل <code>01-single-chapter-en.md</code>) و خروجی ترجمه بدون <code>-en</code> در <code>chapters/</code> (مثل <code>01-single-chapter.md</code>) قرار می‌گیرد.
                     </p>
 
                     {chapterQueue.length > 0 && (
                       <div className="ws-chapter-queue">
-                        {chapterQueue.map((ch, idx) => (
-                          <div key={ch.id} className="ws-chapter-row">
-                            <span className="ws-chapter-num">{pad2(idx + 1)}</span>
-                            <input
-                              type="text"
-                              className="ws-chapter-label-input"
-                              value={ch.label}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setChapterQueue((prev) =>
-                                  prev.map((item) =>
-                                    item.id === ch.id ? { ...item, label: val } : item
-                                  )
-                                );
-                              }}
-                              placeholder="عنوان فصل (مثلاً: فصل اول)"
-                            />
-                            <span className="ws-chapter-filename" dir="ltr">
-                              {ch.file.name}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={idx === 0}
-                              onClick={() => moveChapter(idx, -1)}
-                              title="بالا"
-                            >
-                              <ArrowUp size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={idx === chapterQueue.length - 1}
-                              onClick={() => moveChapter(idx, 1)}
-                              title="پایین"
-                            >
-                              <ArrowDown size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={() =>
-                                setChapterQueue((prev) => prev.filter((item) => item.id !== ch.id))
-                              }
-                              title="حذف"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        ))}
+                        {chapterQueue.map((ch, idx) => {
+                          const previewNames = buildBookChapterFileNames(idx + 1, ch.file.name);
+                          return (
+                            <div key={ch.id} className="ws-chapter-row">
+                              <span className="ws-chapter-num">{pad2(idx + 1)}</span>
+                              <input
+                                type="text"
+                                className="ws-chapter-label-input"
+                                value={ch.label}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setChapterQueue((prev) =>
+                                    prev.map((item) =>
+                                      item.id === ch.id ? { ...item, label: val } : item
+                                    )
+                                  );
+                                }}
+                                placeholder="عنوان فصل (مثلاً: فصل اول)"
+                              />
+                              <span
+                                className="ws-chapter-filename"
+                                dir="ltr"
+                                title={`منبع: sources/${previewNames.sourceFileName} ← خروجی: chapters/${previewNames.targetMdFileName}`}
+                              >
+                                {previewNames.sourceFileName}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={idx === 0}
+                                onClick={() => moveChapter(idx, -1)}
+                                title="بالا"
+                              >
+                                <ArrowUp size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={idx === chapterQueue.length - 1}
+                                onClick={() => moveChapter(idx, 1)}
+                                title="پایین"
+                              >
+                                <ArrowDown size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() =>
+                                  setChapterQueue((prev) => prev.filter((item) => item.id !== ch.id))
+                                }
+                                title="حذف"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -989,7 +1015,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                         <span>{proposalFile ? proposalFile.name : 'انتخاب پروپوزال (.md / .txt)'}</span>
                         <input
                           type="file"
-                          accept=".md,.markdown,.txt,.docx,.pdf"
+                          accept=".md,.markdown,.txt"
                           style={{ display: 'none' }}
                           onChange={(e) => setProposalFile(e.target.files?.[0] ?? null)}
                         />
@@ -1006,6 +1032,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                         <input
                           type="file"
                           multiple
+                          accept=".md,.markdown,.txt,.csv,.tsv,.json,image/*"
                           style={{ display: 'none' }}
                           onChange={(e) => {
                             if (e.target.files) {
