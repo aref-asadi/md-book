@@ -45,10 +45,16 @@ const workspaceImageModules = import.meta.glob(
   }
 ) as Record<string, () => Promise<string>>;
 
-function isGuideOrPromptFile(mdPath: string): boolean {
+function isIgnoredWorkspaceMd(mdPath: string): boolean {
+  if (/\/sources\//i.test(mdPath)) return true;
   const base = mdPath.split('/').pop() ?? '';
   const upper = base.toUpperCase();
-  return upper === 'README.MD' || upper.startsWith('PROMPT') || upper === 'NOTES.MD';
+  return (
+    upper === 'README.MD' ||
+    upper === 'TASK.MD' ||
+    upper === 'NOTES.MD' ||
+    upper.startsWith('PROMPT')
+  );
 }
 
 function inferMimeType(path: string): string {
@@ -63,7 +69,6 @@ function inferMimeType(path: string): string {
 function compareChapterPaths(a: string, b: string): number {
   const aBase = (a.split('/').pop() ?? '').toLowerCase();
   const bBase = (b.split('/').pop() ?? '').toLowerCase();
-  // Always keep 00-*, meta.md, frontmatter.md, index.md first
   const priority = (name: string) => {
     if (name === 'index.md' || name === 'main.md') return 0;
     if (/^(?:00|meta|frontmatter)/.test(name)) return 1;
@@ -72,20 +77,13 @@ function compareChapterPaths(a: string, b: string): number {
   const pa = priority(aBase);
   const pb = priority(bBase);
   if (pa !== pb) return pa - pb;
-  return a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
+  return aBase.localeCompare(bBase, 'en', { numeric: true, sensitivity: 'base' });
 }
 
-/**
- * Discovers projects under `/workspace/`:
- * - Each subfolder `workspace/<slug>/` is treated as ONE project; if it contains multiple
- *   chunked `.md` files (e.g. `00-meta.md`, `01-ch1.md`, `02-ch2.md`), they are sorted
- *   numerically and merged automatically into a single book/thesis document.
- * - Top-level standalone `.md` files (`workspace/my-doc.md`) are also supported.
- */
 export function listWorkspaceDocuments(): WorkspaceDocEntry[] {
-  const mdKeys = Object.keys(workspaceMarkdownModules).filter((p) => !isGuideOrPromptFile(p));
-  const refKeys = Object.keys(workspaceRefModules);
-  const imgKeys = Object.keys(workspaceImageModules);
+  const mdKeys = Object.keys(workspaceMarkdownModules).filter((p) => !isIgnoredWorkspaceMd(p));
+  const refKeys = Object.keys(workspaceRefModules).filter((p) => !/\/sources\//i.test(p));
+  const imgKeys = Object.keys(workspaceImageModules).filter((p) => !/\/sources\//i.test(p));
 
   const groupedByProject = new Map<string, { dirPath: string; mdPaths: string[]; isNested: boolean }>();
 
@@ -160,7 +158,8 @@ export async function loadWorkspaceDocument(
 
   const isNested = entry.dirPath !== '/workspace/';
   const imgKeys = Object.keys(workspaceImageModules).filter((img) =>
-    isNested ? img.startsWith(entry.dirPath) : img.startsWith('/workspace/assets/')
+    !/\/sources\//i.test(img) &&
+    (isNested ? img.startsWith(entry.dirPath) : img.startsWith('/workspace/assets/'))
   );
 
   const images: Array<{ file: File; path: string }> = [];
