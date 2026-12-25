@@ -1,4 +1,4 @@
-/* Studio Lite (v23): 2-column full-width editor + GitHub Workspace Studio Modal + File Copy Drawer */
+/* Studio Lite (v24): 2-column full-width editor + GitHub Workspace Studio Modal + File Manager & Docling Bar */
 
 /* Higher specificity than .workspace in app.css so it always wins regardless of CSS bundle order */
 .studio-shell > .workspace {
@@ -175,7 +175,37 @@
   flex-wrap: wrap;
 }
 
-/* Backup Text Files Drawer */
+/* Docling Batch Helper Bar */
+.ws-docling-bar {
+  padding: 9px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ws-docling-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  flex-wrap: wrap;
+}
+
+.ws-docling-cmd-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #f8fafc;
+  word-break: break-all;
+}
+
+/* Project Files Drawer */
 .ws-files-drawer {
   border-top: 1px solid #e2e8f0;
   background: #f8fafc;
@@ -233,6 +263,11 @@
 .ws-badge-chapter {
   background: #dcfce7;
   color: #166534;
+}
+
+.ws-badge-asset {
+  background: #e0f2fe;
+  color: #075985;
 }
 
 .ws-badge-ref {
