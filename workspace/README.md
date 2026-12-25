@@ -34,15 +34,3 @@ workspace/
 * **ترجمه و صفحه‌آرایی کتاب (پاب‌لب — فصل‌به‌فصل یا ادغام با PDF اصلی):** `workspace/PROMPT_PUBLAB.md`
 * **پروژه پژوهشی و خروجی مستقیم از Deep Research (قالب پایان‌نامه):** `workspace/PROMPT_DEEP_RESEARCH.md`
 * **پایان‌نامه کامل دانشگاه علوم پزشکی البرز:** `workspace/PROMPT_THESIS.md`
-
-## تبدیل خودکار در خط فرمان (اختیاری)
-
-اگر روی لپ‌تاپ یا توسط ایجنت می‌خواهید بدون باز کردن مرورگر مستقیم `.docx` بسازید:
-
-```bash
-npx --yes tsx scripts/compile-workspace.ts <slug>
-# یا برای همه پروژه‌ها:
-npx --yes tsx scripts/compile-workspace.ts --all
-```
-
-خروجی نهایی در مسیر `output/<slug>.docx` ذخیره می‌شود (در صورت وجود فونت‌های `.ttf`/`.otf` داخل پوشه `fonts/` در ریشه ریپو، فونت‌ها به‌صورت خودکار در فایل Word جاسازی می‌شوند).
