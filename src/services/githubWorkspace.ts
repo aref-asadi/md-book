@@ -468,20 +468,44 @@ async function fetchGitHubFileBytes(cfg: GitHubRepoConfig, repoPath: string): Pr
     throw new Error(`خطا در دریافت فایل ${repoPath} از گیت‌هاب (HTTP ${resp.status}).`);
   }
   const data = (await resp.json()) as {
+    sha?: string;
     content?: string;
     encoding?: string;
     download_url?: string;
   };
   if (data.content && data.encoding === 'base64') {
-    return base64ToBytes(data.content);
+    const decoded = base64ToBytes(data.content);
+    if (decoded.length > 0) return decoded;
   }
+
+  // GitHub Contents API omits `content` for files > 1 MB (e.g. cover images).
+  // Use the CORS-safe Git Blobs API (supports up to 100 MB on public & private repos).
+  if (data.sha) {
+    const blobUrl = `https://api.github.com/repos/${encodeURIComponent(
+      cfg.owner
+    )}/${encodeURIComponent(cfg.repo)}/git/blobs/${encodeURIComponent(data.sha)}`;
+    const blobResp = await fetch(blobUrl, {
+      headers: buildHeaders(cfg),
+      cache: 'no-store',
+    });
+    if (blobResp.ok) {
+      const blobData = (await blobResp.json()) as { content?: string; encoding?: string };
+      if (blobData.content && blobData.encoding === 'base64') {
+        const decoded = base64ToBytes(blobData.content);
+        if (decoded.length > 0) return decoded;
+      }
+    }
+  }
+
   if (data.download_url) {
     const rawResp = await fetch(data.download_url, { cache: 'no-store' });
     if (rawResp.ok) {
-      return new Uint8Array(await rawResp.arrayBuffer());
+      const arr = new Uint8Array(await rawResp.arrayBuffer());
+      if (arr.length > 0) return arr;
     }
   }
-  return new Uint8Array();
+
+  throw new Error(`محتوای فایل ${repoPath} از گیت‌هاب دریافت نشد.`);
 }
 
 export async function fetchGitHubFileText(
@@ -857,7 +881,7 @@ export function buildBookTaskMd(opts: {
     '## اصول ثابت کیفیت ترجمه (بسیار مهم)',
     '- **کامل و بدون حذفیات:** هیچ جمله، مثال، قید، استدلال یا پاورقی را حذف یا خلاصه نکن.',
     '- **قابل‌فهم در اولین خوانش:** جملات طولانی و پیچیده انگلیسی را به جملات فارسی کوتاه‌تر، ساده‌تر و روشن تبدیل کن تا مخاطب بدون نیاز به دوباره‌خوانی منظور را کامل بفهمد.',
-    '- **نثر طبیعی انسانی (پرهیز از ترجمه‌زدگی):** از ساختارهای مجهول و خشکِ ترجمه‌زده (مثل «توسط X انجام شد»، «مورد بررسی قرار گرفت»، «دارای اهمیت می‌باشد») پرهیز کن و از افعال و ترکیب‌های طبیعی فارسی استفاده کن.',
+    '- **نثر طبیعی انسانی (پرهیز از ترجمه‌زدگی):** از ساختارهای مجهول و خشکِ ترجمه‌زده (مثل «توسط X انجام شد»، «مورد بررسی قرار گرفت»، «دارای اهمیت می‌باشد») پرهیز کن، نیم‌فاصله استاندارد فارسی (مثل «می‌شود»، «نمی‌تواند»، «کتاب‌ها») را رعایت کن و از افعال و ترکیب‌های طبیعی فارسی استفاده کن.',
     '- **واژه‌نامه یکپارچه (`glossary.md`):** معادل فارسیِ اصطلاحات کلیدی کتاب را در `glossary.md` ثبت کن و در تمام فصل‌ها دقیقاً از همان معادل‌ها استفاده کن.',
     '',
     `## راهنمای لحن این کتاب (${tone.shortLabel})`,
@@ -873,7 +897,7 @@ export function buildBookTaskMd(opts: {
     '## قرارداد خروجی برای موتور `md-book` (قالب پاب‌لب)',
     '- **فایل `00-meta.md` کاملاً قفل و نهایی است:** به هیچ وجه `00-meta.md` را ویرایش، بازنویسی یا حذف نکن. تغییرات تو فقط باید در `chapters/*.md` و `glossary.md` باشد.',
     '- داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار؛ تمام فایل‌های داخل `chapters/` به‌صورت خودکار و به ترتیب عددی در اپلیکیشن به هم متصل می‌شوند.',
-    '- **سلسله‌مراتب تیترها:** جداکننده بخش با `:::part بخش اول` (بدون `#` داخل بلوک)؛ پیشگفتار/پیوست با `#`؛ عنوان فصل با `## فصل اول` و خط بعد عنوان فصل؛ زیرعنوان‌های داخل متن با `###` (راست‌چین و خارج از فهرست مطالب).',
+    '- **سلسله‌مراتب تیترها:** اگر کتاب بخش‌بندی (Part) دارد، جداکننده بخش با `:::part بخش اول` (بدون `#` داخل بلوک)، پیشگفتار/پیوست با `#` و عنوان هر فصل با `## فصل اول` (و خط بعد عنوان فصل) باشد. **اگر کتاب بدون بخش‌بندی (Part) یا یک جستار/کتابچه تک‌فصلی است، عنوان اصلی یا عنوان هر فصل را حتماً با `#` (`Heading 1`) بنویس** تا هم در فهرست مطالب و هم در سرصفحه (Header) صفحات نمایش داده شود. زیرعنوان‌های داخل متن همیشه با `###` (راست‌چین و خارج از فهرست مطالب) باشند.',
     '- **بلوک‌ها و المان‌ها:** نقل‌قول آغاز فصل با `:::epigraph`، نقل‌قول داخل متن با `>`، جداکننده صحنه با `---`، جدول با سینتکس استاندارد Markdown (و در صورت داشتن عنوان، یک خط قبلش `جدول: عنوان`)، و پاورقی‌ها با پیشوند شماره فصل (مثل `[^c1-1]`) تا بین فایل‌ها تداخل نکنند.',
     '- **تصاویر:** تصاویر استخراج‌شده در `assets/` قرار دارند؛ مسیرهای تصویر موجود در فایل‌های منبع را به `![توضیح فارسی](assets/file.png)` اصلاح و ترجمه کن (پیشوند «شکل ۱-۱» خودکار ساخته می‌شود).',
     '',
