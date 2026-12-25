@@ -25,6 +25,13 @@ export interface GitHubWorkspaceProject {
   hasTaskFile: boolean;
 }
 
+export interface ProjectFileItem {
+  repoPath: string;
+  relPath: string;
+  category: 'task' | 'meta' | 'source' | 'chapter' | 'asset' | 'ref';
+  isText: boolean;
+}
+
 export interface LoadedGitHubProject {
   project: GitHubWorkspaceProject;
   markdown: string;
@@ -38,6 +45,9 @@ export interface BookChapterSourceSpec {
   sourceFileName: string;
   targetMdFileName: string;
 }
+
+export const DOCLING_BATCH_COMMAND =
+  'docling . --to md --image-export-mode referenced --output .';
 
 const CONFIG_STORAGE_KEY = 'mdbook_github_config_v1';
 
@@ -109,38 +119,63 @@ export function isTextReadablePath(repoPath: string): boolean {
   return /\.(md|markdown|txt|json|bib|csv|tsv|yaml|yml)$/i.test(repoPath);
 }
 
-export function listProjectTextFiles(
-  project: GitHubWorkspaceProject
-): Array<{ repoPath: string; relPath: string; category: 'task' | 'meta' | 'source' | 'chapter' | 'ref' }> {
+export function listAllProjectFiles(project: GitHubWorkspaceProject): ProjectFileItem[] {
   const prefix = `workspace/${project.slug}/`;
   const strip = (p: string) => (p.startsWith(prefix) ? p.slice(prefix.length) : p);
-  const items: Array<{
-    repoPath: string;
-    relPath: string;
-    category: 'task' | 'meta' | 'source' | 'chapter' | 'ref';
-  }> = [];
+  const items: ProjectFileItem[] = [];
 
   if (project.taskPath) {
-    items.push({ repoPath: project.taskPath, relPath: strip(project.taskPath), category: 'task' });
+    items.push({
+      repoPath: project.taskPath,
+      relPath: strip(project.taskPath),
+      category: 'task',
+      isText: true,
+    });
   }
 
   for (const p of project.outputMdPaths) {
     const rel = strip(p);
     const isMeta = /^(?:00-meta|meta|frontmatter)\.md$/i.test(rel);
-    items.push({ repoPath: p, relPath: rel, category: isMeta ? 'meta' : 'chapter' });
+    items.push({
+      repoPath: p,
+      relPath: rel,
+      category: isMeta ? 'meta' : 'chapter',
+      isText: true,
+    });
   }
 
   for (const p of project.sourcePaths) {
-    if (isTextReadablePath(p)) {
-      items.push({ repoPath: p, relPath: strip(p), category: 'source' });
-    }
+    items.push({
+      repoPath: p,
+      relPath: strip(p),
+      category: 'source',
+      isText: isTextReadablePath(p),
+    });
+  }
+
+  for (const p of project.assetPaths) {
+    items.push({
+      repoPath: p,
+      relPath: strip(p),
+      category: 'asset',
+      isText: false,
+    });
   }
 
   if (project.refPath) {
-    items.push({ repoPath: project.refPath, relPath: strip(project.refPath), category: 'ref' });
+    items.push({
+      repoPath: project.refPath,
+      relPath: strip(project.refPath),
+      category: 'ref',
+      isText: true,
+    });
   }
 
   return items;
+}
+
+export function listProjectTextFiles(project: GitHubWorkspaceProject): ProjectFileItem[] {
+  return listAllProjectFiles(project).filter((item) => item.isText);
 }
 
 function isExcludedMdFile(fileName: string): boolean {
@@ -447,6 +482,46 @@ export async function uploadFileToGitHub(
   }
 }
 
+export async function deleteFileFromGitHub(
+  cfg: GitHubRepoConfig,
+  repoPath: string,
+  commitMessage: string
+): Promise<void> {
+  if (!cfg.token) {
+    throw new Error('برای حذف فایل در گیت‌هاب، ابتدا Fine-Grained Token را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
+  }
+
+  const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(
+    cfg.repo
+  )}/contents/${encodeRepoPath(repoPath)}`;
+
+  const checkResp = await fetch(`${url}?ref=${encodeURIComponent(cfg.branch)}`, {
+    headers: buildHeaders(cfg),
+    cache: 'no-store',
+  });
+  if (!checkResp.ok) {
+    throw new Error(`فایل ${repoPath} روی گیت‌هاب پیدا نشد (HTTP ${checkResp.status}).`);
+  }
+  const existing = (await checkResp.json()) as { sha?: string };
+  if (!existing.sha) {
+    throw new Error(`شناسه SHA برای حذف فایل ${repoPath} یافت نشد.`);
+  }
+
+  const delResp = await fetch(url, {
+    method: 'DELETE',
+    headers: buildHeaders(cfg, true),
+    body: JSON.stringify({
+      message: commitMessage,
+      sha: existing.sha,
+      branch: cfg.branch,
+    }),
+  });
+  if (!delResp.ok) {
+    const errText = await delResp.text().catch(() => '');
+    throw new Error(`خطا در حذف ${repoPath} از گیت‌هاب (HTTP ${delResp.status}): ${errText.slice(0, 160)}`);
+  }
+}
+
 export function buildBookMetaMd(opts: {
   title: string;
   subtitle?: string;
@@ -514,6 +589,7 @@ export function buildBookTaskMd(opts: {
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## نقشه فایل‌های منبع و خروجی',
+    '> **ملاک نهایی:** فایل‌های واقعی موجود در پوشه `sources/` در لحظه اجرا ملاک هستند؛ اگر بعداً فایلی جایگزین، اضافه یا حذف شده بود، بدون توقف مطابق فایل‌های فعلیِ `sources/` عمل کن و خروجی متناظر هر فایل را با همان نام و ترتیب عددی در `chapters/` ذخیره کن.',
     '',
     '| ردیف | عنوان بخش/فصل | فایل منبع (Markdown) | فایل خروجی |',
     '|---|---|---|---|',
@@ -590,6 +666,8 @@ export function buildResearchTaskMd(opts: {
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## ورودی‌های پروژه',
+    '> **ملاک نهایی:** تمام فایل‌های فعلی موجود در `sources/` و `assets/` در لحظه اجرا ملاک هستند.',
+    '',
     '### ۱. فایل پروپوزال پژوهش',
     proposalLine,
     '',

@@ -15,6 +15,7 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
+  Terminal,
   Trash2,
   Upload,
   X,
@@ -25,9 +26,11 @@ import {
   buildResearchMetaMd,
   buildResearchTaskMd,
   buildShortAgentPrompt,
+  deleteFileFromGitHub,
+  DOCLING_BATCH_COMMAND,
   fetchGitHubFileText,
+  listAllProjectFiles,
   listGitHubWorkspaceProjects,
-  listProjectTextFiles,
   loadGitHubConfig,
   loadGitHubWorkspaceProject,
   pad2,
@@ -39,6 +42,7 @@ import {
   type GitHubRepoConfig,
   type GitHubWorkspaceProject,
   type LoadedGitHubProject,
+  type ProjectFileItem,
   type WorkspaceProjectKind,
 } from '../services/githubWorkspace';
 
@@ -55,11 +59,12 @@ interface WorkspaceStudioModalProps {
   onNotify: (msg: string) => void;
 }
 
-const FILE_CATEGORY_LABELS: Record<'task' | 'meta' | 'source' | 'chapter' | 'ref', string> = {
+const FILE_CATEGORY_LABELS: Record<ProjectFileItem['category'], string> = {
   task: 'دستورالعمل',
   meta: 'شناسنامه',
   source: 'منبع خام',
   chapter: 'فصل خروجی',
+  asset: 'تصویر',
   ref: 'منابع',
 };
 
@@ -81,7 +86,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Per-project expandable text-file backup drawer
+  // Per-project expandable file manager & backup copy drawer
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
   const [busyFilePath, setBusyFilePath] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<{ relPath: string; content: string } | null>(null);
@@ -189,6 +194,35 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       setPreviewFile({ relPath, content: text });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : `خطا در خواندن ${relPath}`);
+    } finally {
+      setBusyFilePath(null);
+    }
+  };
+
+  const handleDeleteProjectFile = async (projSlug: string, item: ProjectFileItem) => {
+    if (!cfg.token) {
+      setErrorMsg('برای حذف فایل در گیت‌هاب، ابتدا توکن را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
+      setTab('settings');
+      return;
+    }
+    const ok = window.confirm(`فایل «${item.relPath}» از مخزن گیت‌هاب حذف شود؟`);
+    if (!ok) return;
+
+    setBusyFilePath(item.repoPath);
+    setErrorMsg('');
+    try {
+      await deleteFileFromGitHub(
+        cfg,
+        item.repoPath,
+        `chore(workspace): remove ${item.relPath} from ${projSlug}`
+      );
+      if (previewFile?.relPath === item.relPath) {
+        setPreviewFile(null);
+      }
+      onNotify(`فایل «${item.relPath}» از گیت‌هاب حذف شد.`);
+      await refreshProjects(cfg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : `خطا در حذف ${item.relPath}`);
     } finally {
       setBusyFilePath(null);
     }
@@ -515,7 +549,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                   {projects.map((proj) => {
                     const isBusy = busySlug === proj.slug;
                     const isExpanded = expandedSlug === proj.slug;
-                    const textFiles = listProjectTextFiles(proj);
+                    const allFiles = listAllProjectFiles(proj);
                     const chapterOutputs = proj.outputMdPaths.filter(
                       (p) => !/\/00-meta\.md$/i.test(p)
                     ).length;
@@ -568,10 +602,10 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                                 setExpandedSlug(isExpanded ? null : proj.slug);
                                 setPreviewFile(null);
                               }}
-                              title="مشاهده و کپی دستی محتوای فایل‌های Markdown پروژه (بکاپ)"
+                              title="مدیریت، مشاهده، کپی دستی و حذف فایل‌های این پروژه"
                             >
                               {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                              <span>فایل‌ها ({textFiles.length.toLocaleString('fa-IR')})</span>
+                              <span>فایل‌ها ({allFiles.length.toLocaleString('fa-IR')})</span>
                             </button>
 
                             <label className="btn btn-sm" style={{ cursor: 'pointer' }} title="افزودن فایل Markdown یا تصویر جدید به این پروژه">
@@ -593,15 +627,15 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                         {isExpanded && (
                           <div className="ws-files-drawer">
                             <div className="ws-files-drawer-hint">
-                              بکاپ دسترسی سریع: محتوای هر فایل Markdown/متنی را می‌توانید با یک کلیک کپی یا مشاهده کنید و مستقیم در چت ایجنت بفرستید.
+                              مدیریت فایل‌های پروژه: می‌توانید محتوای فایل‌های Markdown/متنی را کپی یا مشاهده کنید، یا هر فایل اضافی (مثل PDF قدیمی یا تصویر) را مستقیم از گیت‌هاب حذف کنید.
                             </div>
-                            {textFiles.length === 0 ? (
+                            {allFiles.length === 0 ? (
                               <div style={{ fontSize: 12, color: '#64748b' }}>
-                                هیچ فایل متنی/Markdown قابل خواندن در این پروژه ثبت نشده است.
+                                هیچ فایلی در این پروژه ثبت نشده است.
                               </div>
                             ) : (
                               <div className="ws-files-list">
-                                {textFiles.map((tf) => {
+                                {allFiles.map((tf) => {
                                   const isFileBusy = busyFilePath === tf.repoPath;
                                   const isFileCopied = copiedKey === `file:${tf.repoPath}`;
                                   return (
@@ -613,25 +647,38 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                                         {tf.relPath}
                                       </code>
                                       <div className="ws-file-row-actions">
+                                        {tf.isText && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              className="btn btn-sm"
+                                              disabled={isFileBusy}
+                                              onClick={() => handleCopyProjectFile(tf.repoPath, tf.relPath)}
+                                              title="کپی محتوای فایل"
+                                            >
+                                              {isFileCopied ? <Check size={12} /> : <Copy size={12} />}
+                                              <span>{isFileCopied ? 'کپی شد' : isFileBusy ? '...' : 'کپی'}</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="btn btn-sm"
+                                              disabled={isFileBusy}
+                                              onClick={() => handlePreviewProjectFile(tf.repoPath, tf.relPath)}
+                                              title="مشاهده متن فایل"
+                                            >
+                                              <Eye size={12} />
+                                              <span>مشاهده</span>
+                                            </button>
+                                          </>
+                                        )}
                                         <button
                                           type="button"
-                                          className="btn btn-sm"
+                                          className="btn btn-sm btn-danger"
                                           disabled={isFileBusy}
-                                          onClick={() => handleCopyProjectFile(tf.repoPath, tf.relPath)}
-                                          title="کپی محتوای فایل"
+                                          onClick={() => handleDeleteProjectFile(proj.slug, tf)}
+                                          title="حذف این فایل از مخزن گیت‌هاب"
                                         >
-                                          {isFileCopied ? <Check size={12} /> : <Copy size={12} />}
-                                          <span>{isFileCopied ? 'کپی شد' : isFileBusy ? '...' : 'کپی'}</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="btn btn-sm"
-                                          disabled={isFileBusy}
-                                          onClick={() => handlePreviewProjectFile(tf.repoPath, tf.relPath)}
-                                          title="مشاهده متن فایل"
-                                        >
-                                          <Eye size={12} />
-                                          <span>مشاهده</span>
+                                          <Trash2 size={12} />
                                         </button>
                                       </div>
                                     </div>
@@ -706,6 +753,30 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                   <GraduationCap size={16} />
                   <span>گزارش پایان‌نامه (پروپوزال + متریال)</span>
                 </button>
+              </div>
+
+              <div className="ws-docling-bar">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#334155' }}>
+                  <Terminal size={14} color="#2563eb" />
+                  <span>تبدیل یکجای همه PDFهای پوشه فعلی با Docling (خروجی هم‌نام در همان پوشه):</span>
+                </div>
+                <div className="ws-docling-cmd-row">
+                  <code dir="ltr">{DOCLING_BATCH_COMMAND}</code>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      copyTextSafely(
+                        DOCLING_BATCH_COMMAND,
+                        'docling-cmd',
+                        'دستور تبدیل دسته‌ای Docling کپی شد.'
+                      )
+                    }
+                  >
+                    {copiedKey === 'docling-cmd' ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedKey === 'docling-cmd' ? 'کپی شد' : 'کپی دستور'}</span>
+                  </button>
+                </div>
               </div>
 
               {kind === 'book' ? (
