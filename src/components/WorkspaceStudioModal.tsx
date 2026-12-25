@@ -4,10 +4,14 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Eye,
   FileText,
   FolderGit2,
   GraduationCap,
+  Image as ImageIcon,
   KeyRound,
   Plus,
   RefreshCw,
@@ -21,7 +25,9 @@ import {
   buildResearchMetaMd,
   buildResearchTaskMd,
   buildShortAgentPrompt,
+  fetchGitHubFileText,
   listGitHubWorkspaceProjects,
+  listProjectTextFiles,
   loadGitHubConfig,
   loadGitHubWorkspaceProject,
   pad2,
@@ -49,6 +55,18 @@ interface WorkspaceStudioModalProps {
   onNotify: (msg: string) => void;
 }
 
+const FILE_CATEGORY_LABELS: Record<'task' | 'meta' | 'source' | 'chapter' | 'ref', string> = {
+  task: 'دستورالعمل',
+  meta: 'شناسنامه',
+  source: 'منبع خام',
+  chapter: 'فصل خروجی',
+  ref: 'منابع',
+};
+
+function isImageFile(name: string): boolean {
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+}
+
 export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   open,
   onClose,
@@ -61,7 +79,12 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [loadingList, setLoadingList] = useState(false);
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
-  const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Per-project expandable text-file backup drawer
+  const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
+  const [busyFilePath, setBusyFilePath] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<{ relPath: string; content: string } | null>(null);
 
   // Create project wizard state
   const [kind, setKind] = useState<WorkspaceProjectKind>('book');
@@ -72,8 +95,9 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [notes, setNotes] = useState('');
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [chapterQueue, setChapterQueue] = useState<QueuedChapterFile[]>([]);
+  const [bookAssetFiles, setBookAssetFiles] = useState<File[]>([]);
 
-  // Research-specific (proposal-driven, zero manual metadata!)
+  // Research-specific (Docling .md proposal + materials, zero manual metadata)
   const [proposalFile, setProposalFile] = useState<File | null>(null);
   const [materialFiles, setMaterialFiles] = useState<File[]>([]);
   const [creatingProgress, setCreatingProgress] = useState<string>('');
@@ -101,6 +125,18 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
   if (!open) return null;
 
+  const copyTextSafely = async (text: string, key: string, successMsg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      onNotify(successMsg);
+      setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      setPreviewFile({ relPath: key, content: text });
+      onNotify('متن در کادر زیر باز شد تا به راحتی کپی کنید.');
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     saveGitHubConfig(cfg);
@@ -125,13 +161,36 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
   const handleCopyPrompt = async (projSlug: string) => {
     const promptText = buildShortAgentPrompt(cfg, projSlug);
+    await copyTextSafely(
+      promptText,
+      `prompt:${projSlug}`,
+      `پرامپت ایجنت (فورک ← PR) برای «${projSlug}» کپی شد.`
+    );
+  };
+
+  const handleCopyProjectFile = async (repoPath: string, relPath: string) => {
+    setBusyFilePath(repoPath);
+    setErrorMsg('');
     try {
-      await navigator.clipboard.writeText(promptText);
-      setCopiedSlug(projSlug);
-      onNotify(`پرامپت ایجنت (فورک ← PR) برای «${projSlug}» کپی شد.`);
-      setTimeout(() => setCopiedSlug(null), 2000);
-    } catch {
-      window.prompt('پرامپت ایجنت را کپی کنید:', promptText);
+      const text = await fetchGitHubFileText(cfg, repoPath);
+      await copyTextSafely(text, `file:${repoPath}`, `محتوای «${relPath}» کپی شد.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : `خطا در خواندن ${relPath}`);
+    } finally {
+      setBusyFilePath(null);
+    }
+  };
+
+  const handlePreviewProjectFile = async (repoPath: string, relPath: string) => {
+    setBusyFilePath(repoPath);
+    setErrorMsg('');
+    try {
+      const text = await fetchGitHubFileText(cfg, repoPath);
+      setPreviewFile({ relPath, content: text });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : `خطا در خواندن ${relPath}`);
+    } finally {
+      setBusyFilePath(null);
     }
   };
 
@@ -150,9 +209,9 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       );
       let nextIdx = proj.sourcePaths.length + 1;
       for (const f of sorted) {
-        const isImage = /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
-        const subFolder = isImage ? 'assets' : 'sources';
-        const cleanName = isImage
+        const isImg = isImageFile(f.name);
+        const subFolder = isImg ? 'assets' : 'sources';
+        const cleanName = isImg
           ? sanitizeFileName(f.name)
           : `${pad2(nextIdx++)}-${sanitizeFileName(f.name)}`;
         const repoPath = `workspace/${proj.slug}/${subFolder}/${cleanName}`;
@@ -205,7 +264,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
     }
 
     if (kind === 'research' && !proposalFile) {
-      setErrorMsg('لطفاً فایل پروپوزال پژوهش را انتخاب کنید.');
+      setErrorMsg('لطفاً فایل Markdown پروپوزال پژوهش (خروجی Docling) را انتخاب کنید.');
       return;
     }
 
@@ -229,6 +288,20 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
             await coverFile.arrayBuffer(),
             `feat(workspace): add cover for ${finalSlug}`
           );
+        }
+
+        const uploadedAssets: string[] = [];
+        for (let i = 0; i < bookAssetFiles.length; i++) {
+          const img = bookAssetFiles[i];
+          const cleanImg = sanitizeFileName(img.name);
+          setCreatingProgress(`در حال آپلود تصویر ${i + 1} از ${bookAssetFiles.length} (${img.name})...`);
+          await uploadFileToGitHub(
+            cfg,
+            `workspace/${finalSlug}/assets/${cleanImg}`,
+            await img.arrayBuffer(),
+            `feat(workspace): add asset ${cleanImg} for ${finalSlug}`
+          );
+          uploadedAssets.push(cleanImg);
         }
 
         const chapterSpecs: BookChapterSourceSpec[] = [];
@@ -274,6 +347,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           title,
           author,
           chapters: chapterSpecs,
+          assetFileNames: uploadedAssets,
           notes,
           repoCfg: cfg,
         });
@@ -284,12 +358,12 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           `feat(workspace): add agent TASK.md for ${finalSlug}`
         );
       } else {
-        // Proposal-driven Research / Thesis project (zero manual metadata)
+        // Proposal-driven Research / Thesis project (Docling .md + materials + images)
         let proposalName: string | undefined;
         if (proposalFile) {
           const ext = proposalFile.name.includes('.')
             ? `.${proposalFile.name.split('.').pop()!.toLowerCase()}`
-            : '';
+            : '.md';
           proposalName = `proposal${ext}`;
           setCreatingProgress(`در حال آپلود فایل پروپوزال (${proposalFile.name})...`);
           await uploadFileToGitHub(
@@ -301,19 +375,33 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
         }
 
         const uploadedMaterials: string[] = [];
+        const uploadedAssets: string[] = [];
+        let matIdx = 1;
         for (let idx = 0; idx < materialFiles.length; idx++) {
           const f = materialFiles[idx];
-          const cleanName = `${pad2(idx + 1)}-${sanitizeFileName(f.name)}`;
-          setCreatingProgress(
-            `در حال آپلود متریال/نتایج ${idx + 1} از ${materialFiles.length} (${f.name})...`
-          );
-          await uploadFileToGitHub(
-            cfg,
-            `workspace/${finalSlug}/sources/materials/${cleanName}`,
-            await f.arrayBuffer(),
-            `feat(workspace): upload material ${cleanName} for ${finalSlug}`
-          );
-          uploadedMaterials.push(cleanName);
+          if (isImageFile(f.name)) {
+            const cleanImg = sanitizeFileName(f.name);
+            setCreatingProgress(`در حال آپلود تصویر/نمودار ${idx + 1} از ${materialFiles.length} (${f.name})...`);
+            await uploadFileToGitHub(
+              cfg,
+              `workspace/${finalSlug}/assets/${cleanImg}`,
+              await f.arrayBuffer(),
+              `feat(workspace): upload asset ${cleanImg} for ${finalSlug}`
+            );
+            uploadedAssets.push(cleanImg);
+          } else {
+            const cleanName = `${pad2(matIdx++)}-${sanitizeFileName(f.name)}`;
+            setCreatingProgress(
+              `در حال آپلود متریال/نتایج ${idx + 1} از ${materialFiles.length} (${f.name})...`
+            );
+            await uploadFileToGitHub(
+              cfg,
+              `workspace/${finalSlug}/sources/materials/${cleanName}`,
+              await f.arrayBuffer(),
+              `feat(workspace): upload material ${cleanName} for ${finalSlug}`
+            );
+            uploadedMaterials.push(cleanName);
+          }
         }
 
         setCreatingProgress('در حال ثبت 00-meta.md و TASK.md پایان‌نامه در گیت‌هاب...');
@@ -329,6 +417,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           slug: finalSlug,
           proposalFileName: proposalName,
           materialFileNames: uploadedMaterials,
+          assetFileNames: uploadedAssets,
           notes,
           repoCfg: cfg,
         });
@@ -346,6 +435,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       setNotes('');
       setCoverFile(null);
       setChapterQueue([]);
+      setBookAssetFiles([]);
       setProposalFile(null);
       setMaterialFiles([]);
       onNotify(
@@ -424,63 +514,171 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                 <div className="ws-project-list">
                   {projects.map((proj) => {
                     const isBusy = busySlug === proj.slug;
+                    const isExpanded = expandedSlug === proj.slug;
+                    const textFiles = listProjectTextFiles(proj);
                     const chapterOutputs = proj.outputMdPaths.filter(
                       (p) => !/\/00-meta\.md$/i.test(p)
                     ).length;
+
                     return (
-                      <div key={proj.slug} className="ws-project-card">
-                        <div className="ws-project-info">
-                          <div className="ws-project-title">{proj.slug}</div>
-                          <div className="ws-project-meta">
-                            <span>فایل‌های خروجی: {proj.outputMdPaths.length.toLocaleString('fa-IR')} ({chapterOutputs.toLocaleString('fa-IR')} فصل)</span>
-                            <span>•</span>
-                            <span>منابع: {proj.sourcePaths.length.toLocaleString('fa-IR')}</span>
-                            <span>•</span>
-                            <span>تصاویر: {proj.assetPaths.length.toLocaleString('fa-IR')}</span>
-                            {proj.hasTaskFile && (
-                              <>
-                                <span>•</span>
-                                <span style={{ color: '#0f766e' }}>TASK.md ✓</span>
-                              </>
-                            )}
+                      <div key={proj.slug} className="ws-project-card-wrap">
+                        <div className="ws-project-card">
+                          <div className="ws-project-info">
+                            <div className="ws-project-title">{proj.slug}</div>
+                            <div className="ws-project-meta">
+                              <span>خروجی: {proj.outputMdPaths.length.toLocaleString('fa-IR')} ({chapterOutputs.toLocaleString('fa-IR')} فصل)</span>
+                              <span>•</span>
+                              <span>منابع: {proj.sourcePaths.length.toLocaleString('fa-IR')}</span>
+                              <span>•</span>
+                              <span>تصاویر: {proj.assetPaths.length.toLocaleString('fa-IR')}</span>
+                              {proj.hasTaskFile && (
+                                <>
+                                  <span>•</span>
+                                  <span style={{ color: '#0f766e' }}>TASK.md ✓</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="ws-project-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              disabled={isBusy || proj.outputMdPaths.length === 0}
+                              onClick={() => handleLoadFromGitHub(proj)}
+                              title="تجمیع تمام فصل‌های آماده و باز کردن در اپ برای دانلود Word"
+                            >
+                              {isBusy ? 'در حال دریافت...' : 'بارگذاری در اپ'}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => handleCopyPrompt(proj.slug)}
+                              title="کپی پرامپت کوتاه برای ایجنت روی ریپوی فورک"
+                            >
+                              {copiedKey === `prompt:${proj.slug}` ? <Check size={13} /> : <Copy size={13} />}
+                              <span>{copiedKey === `prompt:${proj.slug}` ? 'کپی شد' : 'پرامپت ایجنت'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                setExpandedSlug(isExpanded ? null : proj.slug);
+                                setPreviewFile(null);
+                              }}
+                              title="مشاهده و کپی دستی محتوای فایل‌های Markdown پروژه (بکاپ)"
+                            >
+                              {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                              <span>فایل‌ها ({textFiles.length.toLocaleString('fa-IR')})</span>
+                            </button>
+
+                            <label className="btn btn-sm" style={{ cursor: 'pointer' }} title="افزودن فایل Markdown یا تصویر جدید به این پروژه">
+                              <Upload size={13} />
+                              <span>+ فایل</span>
+                              <input
+                                type="file"
+                                multiple
+                                style={{ display: 'none' }}
+                                onChange={(e) => {
+                                  handleQuickAddSourceFiles(proj, e.target.files);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
                           </div>
                         </div>
 
-                        <div className="ws-project-actions">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={isBusy || proj.outputMdPaths.length === 0}
-                            onClick={() => handleLoadFromGitHub(proj)}
-                            title="تجمیع تمام فصل‌های آماده و باز کردن در اپ برای دانلود Word"
-                          >
-                            {isBusy ? 'در حال دریافت...' : 'بارگذاری در اپ'}
-                          </button>
+                        {isExpanded && (
+                          <div className="ws-files-drawer">
+                            <div className="ws-files-drawer-hint">
+                              بکاپ دسترسی سریع: محتوای هر فایل Markdown/متنی را می‌توانید با یک کلیک کپی یا مشاهده کنید و مستقیم در چت ایجنت بفرستید.
+                            </div>
+                            {textFiles.length === 0 ? (
+                              <div style={{ fontSize: 12, color: '#64748b' }}>
+                                هیچ فایل متنی/Markdown قابل خواندن در این پروژه ثبت نشده است.
+                              </div>
+                            ) : (
+                              <div className="ws-files-list">
+                                {textFiles.map((tf) => {
+                                  const isFileBusy = busyFilePath === tf.repoPath;
+                                  const isFileCopied = copiedKey === `file:${tf.repoPath}`;
+                                  return (
+                                    <div key={tf.repoPath} className="ws-file-row">
+                                      <span className={`ws-file-badge ws-badge-${tf.category}`}>
+                                        {FILE_CATEGORY_LABELS[tf.category]}
+                                      </span>
+                                      <code className="ws-file-path" dir="ltr">
+                                        {tf.relPath}
+                                      </code>
+                                      <div className="ws-file-row-actions">
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          disabled={isFileBusy}
+                                          onClick={() => handleCopyProjectFile(tf.repoPath, tf.relPath)}
+                                          title="کپی محتوای فایل"
+                                        >
+                                          {isFileCopied ? <Check size={12} /> : <Copy size={12} />}
+                                          <span>{isFileCopied ? 'کپی شد' : isFileBusy ? '...' : 'کپی'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          disabled={isFileBusy}
+                                          onClick={() => handlePreviewProjectFile(tf.repoPath, tf.relPath)}
+                                          title="مشاهده متن فایل"
+                                        >
+                                          <Eye size={12} />
+                                          <span>مشاهده</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
 
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => handleCopyPrompt(proj.slug)}
-                            title="کپی پرامپت کوتاه برای ایجنت روی ریپوی فورک"
-                          >
-                            {copiedSlug === proj.slug ? <Check size={13} /> : <Copy size={13} />}
-                            <span>{copiedSlug === proj.slug ? 'کپی شد' : 'پرامپت ایجنت'}</span>
-                          </button>
-
-                          <label className="btn btn-sm" style={{ cursor: 'pointer' }} title="افزودن فایل جدید به این پروژه">
-                            <Upload size={13} />
-                            <span>+ فایل</span>
-                            <input
-                              type="file"
-                              multiple
-                              style={{ display: 'none' }}
-                              onChange={(e) => {
-                                handleQuickAddSourceFiles(proj, e.target.files);
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
-                        </div>
+                            {previewFile && (
+                              <div className="ws-file-preview">
+                                <div className="ws-file-preview-header">
+                                  <code dir="ltr">{previewFile.relPath}</code>
+                                  <div style={{ display: 'flex', gap: 6 }}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary"
+                                      onClick={() =>
+                                        copyTextSafely(
+                                          previewFile.content,
+                                          `preview:${previewFile.relPath}`,
+                                          `محتوای «${previewFile.relPath}» کپی شد.`
+                                        )
+                                      }
+                                    >
+                                      <Copy size={12} />
+                                      <span>کپی متن</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      onClick={() => setPreviewFile(null)}
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+                                <textarea
+                                  readOnly
+                                  dir="auto"
+                                  rows={10}
+                                  value={previewFile.content}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -569,14 +767,14 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
                   <div className="ws-upload-box">
                     <div className="ws-upload-header">
-                      <strong>۲. فایل‌های فصل‌های کتاب (تکه‌تکه‌شده توسط شما)</strong>
+                      <strong>۲. فایل‌های فصل‌های کتاب (خروجی Markdown از Docling)</strong>
                       <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
                         <Upload size={13} />
-                        <span>انتخاب چند فایل (PDF / TXT / DOCX)</span>
+                        <span>انتخاب فایل‌های فصل (.md / .txt)</span>
                         <input
                           type="file"
                           multiple
-                          accept=".pdf,.txt,.md,.docx,.epub"
+                          accept=".md,.markdown,.txt,.docx,.pdf"
                           style={{ display: 'none' }}
                           onChange={(e) => {
                             handleAddBookChapters(e.target.files);
@@ -586,7 +784,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                       </label>
                     </div>
                     <p style={{ fontSize: 11.5, color: '#64748b', margin: '4px 0 8px' }}>
-                      فایل‌ها به‌صورت خودکار شماره‌گذاری (<code>01-</code>، <code>02-</code>، ...) و در <code>sources/</code> ذخیره می‌شوند. می‌توانید ترتیب و عنوان هر فصل را همینجا تنظیم کنید:
+                      فایل‌ها به‌صورت خودکار شماره‌گذاری (<code>01-</code>، <code>02-</code>، ...) و در <code>sources/</code> ذخیره می‌شوند. می‌توانید ترتیب و عنوان هر فصل را تنظیم کنید:
                     </p>
 
                     {chapterQueue.length > 0 && (
@@ -644,13 +842,58 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  <div className="ws-upload-box">
+                    <div className="ws-upload-header">
+                      <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <ImageIcon size={15} color="#2563eb" />
+                        <span>۳. تصاویر و نمودارهای استخراج‌شده توسط Docling (اختیاری)</span>
+                      </strong>
+                      <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                        <Upload size={13} />
+                        <span>انتخاب تصاویر ({bookAssetFiles.length.toLocaleString('fa-IR')})</span>
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            if (e.target.files) {
+                              setBookAssetFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {bookAssetFiles.length > 0 && (
+                      <div className="ws-chapter-queue">
+                        {bookAssetFiles.map((f, idx) => (
+                          <div key={`${f.name}-${idx}`} className="ws-chapter-row">
+                            <span className="ws-chapter-num">IMG</span>
+                            <span className="ws-chapter-filename" dir="ltr" style={{ flex: 1 }}>
+                              {f.name}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              onClick={() =>
+                                setBookAssetFiles((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </>
               ) : (
                 <>
                   <div className="ws-alert ws-alert-info" style={{ margin: 0 }}>
-                    نیازی به وارد کردن مشخصات دستی نیست؛ ایجنت تمام اطلاعات شناسنامه‌ای و فصول ۱، ۲ و ۳ را از روی{' '}
-                    <strong>فایل پروپوزال</strong> بسط می‌دهد و بخش‌هایی از فصل ۳ به همراه کل فصول ۴ و ۵ را از روی{' '}
-                    <strong>متریال‌ها و خروجی‌های پژوهش</strong> (با منابع یکپارچه در <code>references.json</code>) نگارش می‌کند.
+                    فایل پروپوزال و متریال‌ها را پس از تبدیل با <strong>Docling</strong> به فرمت <code>.md</code> آپلود کنید.
+                    تصاویر و نمودارها به‌صورت خودکار در <code>assets/</code> و فایل‌های متنی/داده در <code>sources/materials/</code> ذخیره می‌شوند تا ایجنت فصول ۱ تا ۵ و <code>references.json</code> را یکپارچه تولید کند.
                   </div>
 
                   <label className="ws-field">
@@ -668,14 +911,14 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                     <div className="ws-upload-header">
                       <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <FileText size={15} color="#2563eb" />
-                        <span>۱. فایل پروپوزال پژوهش *</span>
+                        <span>۱. فایل Markdown پروپوزال پژوهش (خروجی Docling) *</span>
                       </strong>
                       <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
                         <Upload size={13} />
-                        <span>{proposalFile ? proposalFile.name : 'انتخاب فایل پروپوزال (PDF / DOCX / MD)'}</span>
+                        <span>{proposalFile ? proposalFile.name : 'انتخاب پروپوزال (.md / .txt)'}</span>
                         <input
                           type="file"
-                          accept=".pdf,.docx,.doc,.txt,.md"
+                          accept=".md,.markdown,.txt,.docx,.pdf"
                           style={{ display: 'none' }}
                           onChange={(e) => setProposalFile(e.target.files?.[0] ?? null)}
                         />
@@ -685,10 +928,10 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
                   <div className="ws-upload-box">
                     <div className="ws-upload-header">
-                      <strong>۲. متریال‌ها، خروجی‌های آماری، جداول و نمودارهای نتایج</strong>
+                      <strong>۲. متریال‌ها (.md / .csv / .txt) و تصاویر/نمودارهای نتایج</strong>
                       <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
                         <Upload size={13} />
-                        <span>انتخاب فایل‌های متریال (چندتایی)</span>
+                        <span>انتخاب فایل‌ها (چندتایی)</span>
                         <input
                           type="file"
                           multiple
@@ -706,7 +949,9 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                       <div className="ws-chapter-queue">
                         {materialFiles.map((f, idx) => (
                           <div key={`${f.name}-${idx}`} className="ws-chapter-row">
-                            <span className="ws-chapter-num">{pad2(idx + 1)}</span>
+                            <span className="ws-chapter-num">
+                              {isImageFile(f.name) ? 'IMG' : pad2(idx + 1)}
+                            </span>
                             <span className="ws-chapter-filename" dir="ltr" style={{ flex: 1 }}>
                               {f.name}
                             </span>
