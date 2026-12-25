@@ -4,6 +4,8 @@ import {
   buildBookTaskMd,
   buildResearchMetaMd,
   buildResearchTaskMd,
+  buildShortAgentPrompt,
+  DEFAULT_GITHUB_CONFIG,
   groupTreeEntriesIntoProjects,
   slugifyProjectName,
 } from '../githubWorkspace';
@@ -56,7 +58,7 @@ describe('githubWorkspace service', () => {
     ]);
   });
 
-  it('builds goal-oriented Book & Research TASK.md and 00-meta.md cleanly', () => {
+  it('builds goal-oriented Book & Proposal-driven Research TASK.md and fork-to-upstream agent prompt', () => {
     expect(slugifyProjectName('More Money Than God!')).toBe('more-money-than-god');
 
     const bookMeta = buildBookMetaMd({
@@ -78,19 +80,32 @@ describe('githubWorkspace service', () => {
           targetMdFileName: '01-intro.md',
         },
       ],
+      repoCfg: DEFAULT_GITHUB_CONFIG,
     });
     expect(bookTask).toContain('sources/01-intro.pdf');
     expect(bookTask).toContain('chapters/01-intro.md');
+    expect(bookTask).toContain('contrarianist/md-book');
+    expect(bookTask).toContain('aref-asadi/md-book');
 
-    const resMeta = buildResearchMetaMd({ title: 'پژوهش آزمایشی', university: 'دانشگاه البرز' });
+    const resMeta = buildResearchMetaMd({ slug: 'my-thesis' });
     expect(resMeta).toContain('preset: academic-alborz-thesis');
 
     const resTask = buildResearchTaskMd({
-      slug: 'my-research',
-      title: 'پژوهش آزمایشی',
-      sourceFileNames: ['paper1.pdf'],
+      slug: 'my-thesis',
+      proposalFileName: 'proposal.pdf',
+      materialFileNames: ['01-spss-output.xlsx', '02-lab-results.pdf'],
+      repoCfg: DEFAULT_GITHUB_CONFIG,
     });
-    expect(resTask).toContain('chapters/01-introduction.md');
-    expect(resTask).toContain('sources/paper1.pdf');
+    expect(resTask).toContain('sources/proposal.pdf');
+    expect(resTask).toContain('sources/materials/01-spss-output.xlsx');
+    expect(resTask).toContain('references.json');
+    expect(resTask).toContain('فصل اول');
+    expect(resTask).toContain('فصل پنجم');
+    expect(resTask).toContain('فقط `workspace/my-thesis/`');
+
+    const prompt = buildShortAgentPrompt(DEFAULT_GITHUB_CONFIG, 'my-thesis');
+    expect(prompt).toContain('contrarianist/md-book');
+    expect(prompt).toContain('aref-asadi/md-book');
+    expect(prompt).toContain('workspace/my-thesis/TASK.md');
   });
 });

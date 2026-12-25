@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  FileText,
   FolderGit2,
   GraduationCap,
   KeyRound,
@@ -68,14 +69,13 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [slug, setSlug] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('۱۴۰۵');
-  const [notesOrBrief, setNotesOrBrief] = useState('');
+  const [notes, setNotes] = useState('');
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [chapterQueue, setChapterQueue] = useState<QueuedChapterFile[]>([]);
-  // Research-specific fields
-  const [university, setUniversity] = useState('دانشگاه علوم پزشکی البرز');
-  const [faculty, setFaculty] = useState('دانشکده داروسازی');
-  const [supervisor, setSupervisor] = useState('');
-  const [researchFiles, setResearchFiles] = useState<File[]>([]);
+
+  // Research-specific (proposal-driven, zero manual metadata!)
+  const [proposalFile, setProposalFile] = useState<File | null>(null);
+  const [materialFiles, setMaterialFiles] = useState<File[]>([]);
   const [creatingProgress, setCreatingProgress] = useState<string>('');
 
   const refreshProjects = async (activeCfg = cfg) => {
@@ -128,7 +128,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
     try {
       await navigator.clipboard.writeText(promptText);
       setCopiedSlug(projSlug);
-      onNotify(`پرامپت ایجنت برای «${projSlug}» کپی شد.`);
+      onNotify(`پرامپت ایجنت (فورک ← PR) برای «${projSlug}» کپی شد.`);
       setTimeout(() => setCopiedSlug(null), 2000);
     } catch {
       window.prompt('پرامپت ایجنت را کپی کنید:', promptText);
@@ -198,12 +198,22 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
       setTab('settings');
       return;
     }
-    if (!title.trim()) {
-      setErrorMsg('لطفاً عنوان پروژه را وارد کنید.');
+
+    if (kind === 'book' && !title.trim()) {
+      setErrorMsg('لطفاً عنوان کتاب را وارد کنید.');
       return;
     }
 
-    const finalSlug = slugifyProjectName(slug.trim() || title);
+    if (kind === 'research' && !proposalFile) {
+      setErrorMsg('لطفاً فایل پروپوزال پژوهش را انتخاب کنید.');
+      return;
+    }
+
+    const fallbackName =
+      kind === 'research'
+        ? slug.trim() || proposalFile?.name.replace(/\.[^.]+$/, '') || 'research'
+        : slug.trim() || title;
+    const finalSlug = slugifyProjectName(fallbackName);
     setErrorMsg('');
 
     try {
@@ -264,7 +274,8 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           title,
           author,
           chapters: chapterSpecs,
-          notes: notesOrBrief,
+          notes,
+          repoCfg: cfg,
         });
         await uploadFileToGitHub(
           cfg,
@@ -273,58 +284,73 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           `feat(workspace): add agent TASK.md for ${finalSlug}`
         );
       } else {
-        const uploadedNames: string[] = [];
-        for (let idx = 0; idx < researchFiles.length; idx++) {
-          const f = researchFiles[idx];
-          const cleanName = `${pad2(idx + 1)}-${sanitizeFileName(f.name)}`;
-          setCreatingProgress(`در حال آپلود متریال ${idx + 1} از ${researchFiles.length} (${f.name})...`);
+        // Proposal-driven Research / Thesis project (zero manual metadata)
+        let proposalName: string | undefined;
+        if (proposalFile) {
+          const ext = proposalFile.name.includes('.')
+            ? `.${proposalFile.name.split('.').pop()!.toLowerCase()}`
+            : '';
+          proposalName = `proposal${ext}`;
+          setCreatingProgress(`در حال آپلود فایل پروپوزال (${proposalFile.name})...`);
           await uploadFileToGitHub(
             cfg,
-            `workspace/${finalSlug}/sources/${cleanName}`,
-            await f.arrayBuffer(),
-            `feat(workspace): upload research material ${cleanName} for ${finalSlug}`
+            `workspace/${finalSlug}/sources/${proposalName}`,
+            await proposalFile.arrayBuffer(),
+            `feat(workspace): upload proposal for ${finalSlug}`
           );
-          uploadedNames.push(cleanName);
         }
 
-        setCreatingProgress('در حال ساخت ساختار گزارش پایان‌نامه (00-meta.md و TASK.md)...');
-        const metaMd = buildResearchMetaMd({
-          title,
-          author,
-          university,
-          faculty,
-          supervisor,
-          year,
-        });
+        const uploadedMaterials: string[] = [];
+        for (let idx = 0; idx < materialFiles.length; idx++) {
+          const f = materialFiles[idx];
+          const cleanName = `${pad2(idx + 1)}-${sanitizeFileName(f.name)}`;
+          setCreatingProgress(
+            `در حال آپلود متریال/نتایج ${idx + 1} از ${materialFiles.length} (${f.name})...`
+          );
+          await uploadFileToGitHub(
+            cfg,
+            `workspace/${finalSlug}/sources/materials/${cleanName}`,
+            await f.arrayBuffer(),
+            `feat(workspace): upload material ${cleanName} for ${finalSlug}`
+          );
+          uploadedMaterials.push(cleanName);
+        }
+
+        setCreatingProgress('در حال ثبت 00-meta.md و TASK.md پایان‌نامه در گیت‌هاب...');
+        const metaMd = buildResearchMetaMd({ slug: finalSlug });
         await uploadFileToGitHub(
           cfg,
           `workspace/${finalSlug}/00-meta.md`,
           metaMd,
-          `feat(workspace): initialize research 00-meta.md for ${finalSlug}`
+          `feat(workspace): initialize thesis 00-meta.md for ${finalSlug}`
         );
 
         const taskMd = buildResearchTaskMd({
           slug: finalSlug,
-          title,
-          researchBrief: notesOrBrief,
-          sourceFileNames: uploadedNames,
+          proposalFileName: proposalName,
+          materialFileNames: uploadedMaterials,
+          notes,
+          repoCfg: cfg,
         });
         await uploadFileToGitHub(
           cfg,
           `workspace/${finalSlug}/TASK.md`,
           taskMd,
-          `feat(workspace): add research TASK.md for ${finalSlug}`
+          `feat(workspace): add proposal-driven thesis TASK.md for ${finalSlug}`
         );
       }
 
       setCreatingProgress('');
       setTitle('');
       setSlug('');
-      setNotesOrBrief('');
+      setNotes('');
       setCoverFile(null);
       setChapterQueue([]);
-      setResearchFiles([]);
-      onNotify(`پروژه «${finalSlug}» در گیت‌هاب ساخته شد! حالا پرامپت ایجنت را کپی کنید.`);
+      setProposalFile(null);
+      setMaterialFiles([]);
+      onNotify(
+        `پروژه «${finalSlug}» در مخزن اصلی ثبت شد! فورک (${cfg.forkOwner}/${cfg.repo}) را Sync کنید و پرامپت ایجنت را کپی نمایید.`
+      );
       setTab('projects');
       await refreshProjects(cfg);
     } catch (err) {
@@ -359,7 +385,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
             className={`ws-tab ${tab === 'create' ? 'active' : ''}`}
             onClick={() => setTab('create')}
           >
-            <Plus size={14} /> پروژه جدید (کتاب / تحقیق)
+            <Plus size={14} /> پروژه جدید (کتاب / پایان‌نامه)
           </button>
           <button
             type="button"
@@ -377,7 +403,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
             <div>
               <div className="ws-toolbar-row">
                 <span style={{ fontSize: 12, color: '#64748b' }}>
-                  مخزن متصل: <code>{cfg.owner}/{cfg.repo}</code> ({cfg.branch}) — خواندن زنده بدون نیاز به دیپلوی مجدد
+                  مخزن اصلی: <code>{cfg.owner}/{cfg.repo}</code> | فورک ایجنت: <code>{cfg.forkOwner}/{cfg.repo}</code>
                 </span>
                 <button
                   type="button"
@@ -392,7 +418,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
 
               {projects.length === 0 && !loadingList ? (
                 <div className="ws-empty">
-                  هیچ پروژه‌ای در <code>workspace/</code> پیدا نشد. از تب «پروژه جدید» اولین کتاب یا تحقیق خود را بسازید.
+                  هیچ پروژه‌ای در <code>workspace/</code> پیدا نشد. از تب «پروژه جدید» اولین کتاب یا پایان‌نامه خود را بسازید.
                 </div>
               ) : (
                 <div className="ws-project-list">
@@ -408,7 +434,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                           <div className="ws-project-meta">
                             <span>فایل‌های خروجی: {proj.outputMdPaths.length.toLocaleString('fa-IR')} ({chapterOutputs.toLocaleString('fa-IR')} فصل)</span>
                             <span>•</span>
-                            <span>منابع آپلودشده: {proj.sourcePaths.length.toLocaleString('fa-IR')}</span>
+                            <span>منابع: {proj.sourcePaths.length.toLocaleString('fa-IR')}</span>
                             <span>•</span>
                             <span>تصاویر: {proj.assetPaths.length.toLocaleString('fa-IR')}</span>
                             {proj.hasTaskFile && (
@@ -435,13 +461,13 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                             type="button"
                             className="btn btn-sm"
                             onClick={() => handleCopyPrompt(proj.slug)}
-                            title="کپی پرامپت کوتاه برای ایجنت"
+                            title="کپی پرامپت کوتاه برای ایجنت روی ریپوی فورک"
                           >
                             {copiedSlug === proj.slug ? <Check size={13} /> : <Copy size={13} />}
                             <span>{copiedSlug === proj.slug ? 'کپی شد' : 'پرامپت ایجنت'}</span>
                           </button>
 
-                          <label className="btn btn-sm" style={{ cursor: 'pointer' }} title="افزودن فایل فصل یا تصویر جدید به این پروژه">
+                          <label className="btn btn-sm" style={{ cursor: 'pointer' }} title="افزودن فایل جدید به این پروژه">
                             <Upload size={13} />
                             <span>+ فایل</span>
                             <input
@@ -480,98 +506,51 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                   onClick={() => setKind('research')}
                 >
                   <GraduationCap size={16} />
-                  <span>پروژه پژوهشی / پایان‌نامه (البرز)</span>
+                  <span>گزارش پایان‌نامه (پروپوزال + متریال)</span>
                 </button>
               </div>
 
-              <div className="ws-grid-2">
-                <label className="ws-field">
-                  <span>عنوان پروژه *</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder={kind === 'book' ? 'مثلاً: پول بیشتر از خدا' : 'مثلاً: بررسی اثر هم‌افزایی...'}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </label>
-
-                <label className="ws-field">
-                  <span>نام انگلیسی پوشه (slug)</span>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder="more-money-than-god"
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value)}
-                  />
-                </label>
-
-                <label className="ws-field">
-                  <span>{kind === 'book' ? 'نویسنده کتاب' : 'نام پژوهشگر / دانشجو'}</span>
-                  <input
-                    type="text"
-                    placeholder={kind === 'book' ? 'سباستین ملابی' : 'عارف اسدی'}
-                    value={author}
-                    onChange={(e) => setAuthor(e.target.value)}
-                  />
-                </label>
-
-                <label className="ws-field">
-                  <span>سال / تاریخ</span>
-                  <input type="text" value={year} onChange={(e) => setYear(e.target.value)} />
-                </label>
-              </div>
-
-              {kind === 'research' && (
-                <div className="ws-grid-2">
-                  <label className="ws-field">
-                    <span>دانشگاه / مرکز</span>
-                    <input
-                      type="text"
-                      value={university}
-                      onChange={(e) => setUniversity(e.target.value)}
-                    />
-                  </label>
-                  <label className="ws-field">
-                    <span>دانشکده / گروه</span>
-                    <input
-                      type="text"
-                      value={faculty}
-                      onChange={(e) => setFaculty(e.target.value)}
-                    />
-                  </label>
-                  <label className="ws-field">
-                    <span>استاد راهنما / ناظر</span>
-                    <input
-                      type="text"
-                      value={supervisor}
-                      onChange={(e) => setSupervisor(e.target.value)}
-                    />
-                  </label>
-                </div>
-              )}
-
-              <label className="ws-field">
-                <span>
-                  {kind === 'book'
-                    ? 'یادداشت کوتاه برای ایجنت (اختیاری — مثلاً لحن ترجمه یا نکات خاص)'
-                    : 'موضوع، هدف و سؤالات تحقیق برای Deep Research'}
-                </span>
-                <textarea
-                  rows={3}
-                  placeholder={
-                    kind === 'book'
-                      ? 'مثلاً: پاورقی‌های نسخه اصلی را حفظ کن و اصطلاحات مالی را در اولین کاربرد انگلیسی هم بیاور...'
-                      : 'مسئله پژوهش، بازه زمانی مقالات مورد نظر و محورهای اصلی گزارش را بنویسید...'
-                  }
-                  value={notesOrBrief}
-                  onChange={(e) => setNotesOrBrief(e.target.value)}
-                />
-              </label>
-
               {kind === 'book' ? (
                 <>
+                  <div className="ws-grid-2">
+                    <label className="ws-field">
+                      <span>عنوان کتاب *</span>
+                      <input
+                        type="text"
+                        required
+                        placeholder="مثلاً: پول بیشتر از خدا"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                      />
+                    </label>
+
+                    <label className="ws-field">
+                      <span>نام انگلیسی پوشه (slug)</span>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        placeholder="more-money-than-god"
+                        value={slug}
+                        onChange={(e) => setSlug(e.target.value)}
+                      />
+                    </label>
+
+                    <label className="ws-field">
+                      <span>نویسنده کتاب</span>
+                      <input
+                        type="text"
+                        placeholder="سباستین ملابی"
+                        value={author}
+                        onChange={(e) => setAuthor(e.target.value)}
+                      />
+                    </label>
+
+                    <label className="ws-field">
+                      <span>سال انتشار</span>
+                      <input type="text" value={year} onChange={(e) => setYear(e.target.value)} />
+                    </label>
+                  </div>
+
                   <div className="ws-upload-box">
                     <div className="ws-upload-header">
                       <strong>۱. تصویر جلد کتاب (اختیاری)</strong>
@@ -607,7 +586,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                       </label>
                     </div>
                     <p style={{ fontSize: 11.5, color: '#64748b', margin: '4px 0 8px' }}>
-                      فایل‌ها به‌صورت خودکار شماره‌گذاری (`01-`, `02-`, ...) و در <code>sources/</code> ذخیره می‌شوند. می‌توانید ترتیب و عنوان هر فصل را همینجا تنظیم کنید:
+                      فایل‌ها به‌صورت خودکار شماره‌گذاری (<code>01-</code>، <code>02-</code>، ...) و در <code>sources/</code> ذخیره می‌شوند. می‌توانید ترتیب و عنوان هر فصل را همینجا تنظیم کنید:
                     </p>
 
                     {chapterQueue.length > 0 && (
@@ -667,51 +646,100 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                   </div>
                 </>
               ) : (
-                <div className="ws-upload-box">
-                  <div className="ws-upload-header">
-                    <strong>متریال و مقالات مرجع پروژه (اختیاری)</strong>
-                    <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
-                      <Upload size={13} />
-                      <span>آپلود متریال (PDF / DOCX / TXT / CSV)</span>
-                      <input
-                        type="file"
-                        multiple
-                        style={{ display: 'none' }}
-                        onChange={(e) => {
-                          if (e.target.files) {
-                            setResearchFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
-                          }
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
+                <>
+                  <div className="ws-alert ws-alert-info" style={{ margin: 0 }}>
+                    نیازی به وارد کردن مشخصات دستی نیست؛ ایجنت تمام اطلاعات شناسنامه‌ای و فصول ۱، ۲ و ۳ را از روی{' '}
+                    <strong>فایل پروپوزال</strong> بسط می‌دهد و بخش‌هایی از فصل ۳ به همراه کل فصول ۴ و ۵ را از روی{' '}
+                    <strong>متریال‌ها و خروجی‌های پژوهش</strong> (با منابع یکپارچه در <code>references.json</code>) نگارش می‌کند.
                   </div>
-                  <p style={{ fontSize: 11.5, color: '#64748b', margin: '4px 0 8px' }}>
-                    ساختار ثابت ۵ فصل پایان‌نامه (کلیات، مرور متون، مواد و روش‌ها، یافته‌ها، بحث و نتیجه‌گیری) به‌صورت خودکار در <code>TASK.md</code> ساخته می‌شود.
-                  </p>
-                  {researchFiles.length > 0 && (
-                    <div className="ws-chapter-queue">
-                      {researchFiles.map((f, idx) => (
-                        <div key={`${f.name}-${idx}`} className="ws-chapter-row">
-                          <span className="ws-chapter-num">{pad2(idx + 1)}</span>
-                          <span className="ws-chapter-filename" dir="ltr" style={{ flex: 1 }}>
-                            {f.name}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            onClick={() =>
-                              setResearchFiles((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      ))}
+
+                  <label className="ws-field">
+                    <span>نام پوشه پروژه در workspace (انگلیسی کوتاه — اختیاری)</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="مثلاً: berberis-synergy-thesis"
+                      value={slug}
+                      onChange={(e) => setSlug(e.target.value)}
+                    />
+                  </label>
+
+                  <div className="ws-upload-box">
+                    <div className="ws-upload-header">
+                      <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <FileText size={15} color="#2563eb" />
+                        <span>۱. فایل پروپوزال پژوهش *</span>
+                      </strong>
+                      <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
+                        <Upload size={13} />
+                        <span>{proposalFile ? proposalFile.name : 'انتخاب فایل پروپوزال (PDF / DOCX / MD)'}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.docx,.doc,.txt,.md"
+                          style={{ display: 'none' }}
+                          onChange={(e) => setProposalFile(e.target.files?.[0] ?? null)}
+                        />
+                      </label>
                     </div>
-                  )}
-                </div>
+                  </div>
+
+                  <div className="ws-upload-box">
+                    <div className="ws-upload-header">
+                      <strong>۲. متریال‌ها، خروجی‌های آماری، جداول و نمودارهای نتایج</strong>
+                      <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                        <Upload size={13} />
+                        <span>انتخاب فایل‌های متریال (چندتایی)</span>
+                        <input
+                          type="file"
+                          multiple
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            if (e.target.files) {
+                              setMaterialFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {materialFiles.length > 0 && (
+                      <div className="ws-chapter-queue">
+                        {materialFiles.map((f, idx) => (
+                          <div key={`${f.name}-${idx}`} className="ws-chapter-row">
+                            <span className="ws-chapter-num">{pad2(idx + 1)}</span>
+                            <span className="ws-chapter-filename" dir="ltr" style={{ flex: 1 }}>
+                              {f.name}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              onClick={() =>
+                                setMaterialFiles((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
+
+              <label className="ws-field">
+                <span>یادداشت کوتاه برای ایجنت (اختیاری)</span>
+                <textarea
+                  rows={2}
+                  placeholder={
+                    kind === 'book'
+                      ? 'مثلاً: لحن ترجمه روان و ژورنالیستی باشد...'
+                      : 'مثلاً: تمرکز ویژه روی مقایسه نتایج جدول ۲ با مقالات ۲۰۲۴ تا ۲۰۲۶...'
+                  }
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+              </label>
 
               {creatingProgress && (
                 <div className="ws-alert ws-alert-info">{creatingProgress}</div>
@@ -735,19 +763,28 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           {tab === 'settings' && (
             <form onSubmit={handleSaveSettings} className="ws-form">
               <div className="ws-alert ws-alert-info">
-                برای آپلود مستقیم پروژه‌ها از گوشی و لپ‌تاپ روی ریپو، یک{' '}
-                <strong>Fine-Grained Personal Access Token</strong> در گیت‌هاب فقط برای همین ریپو با دسترسی{' '}
-                <code>Contents: Read and write</code> بسازید و اینجا وارد کنید. توکن فقط در مرورگر خودتان ذخیره می‌شود.
+                اپ فایل‌های جدید را روی <strong>مخزن اصلی</strong> ثبت می‌کند و خروجی نهایی را زنده از همانجا می‌خواند.
+                ایجنت روی <strong>ریپوی فورک‌شده</strong> کار می‌کند و در نهایت Pull Request به مخزن اصلی می‌زند تا قبل از مرج، محدوده تغییرات را بررسی کنید.
+                توکن Fine-Grained (با دسترسی <code>Contents: Read and write</code> فقط برای همین ریپو) تنها در مرورگر خودتان ذخیره می‌شود.
               </div>
 
               <div className="ws-grid-2">
                 <label className="ws-field">
-                  <span>مالک مخزن (Owner)</span>
+                  <span>مالک مخزن اصلی (Upstream Owner)</span>
                   <input
                     type="text"
                     dir="ltr"
                     value={cfg.owner}
                     onChange={(e) => setCfg((c) => ({ ...c, owner: e.target.value }))}
+                  />
+                </label>
+                <label className="ws-field">
+                  <span>مالک ریپوی فورک‌شده (Fork Owner برای ایجنت)</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={cfg.forkOwner}
+                    onChange={(e) => setCfg((c) => ({ ...c, forkOwner: e.target.value }))}
                   />
                 </label>
                 <label className="ws-field">
@@ -768,17 +805,18 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                     onChange={(e) => setCfg((c) => ({ ...c, branch: e.target.value }))}
                   />
                 </label>
-                <label className="ws-field">
-                  <span>GitHub Token (Fine-Grained)</span>
-                  <input
-                    type="password"
-                    dir="ltr"
-                    placeholder="github_pat_..."
-                    value={cfg.token}
-                    onChange={(e) => setCfg((c) => ({ ...c, token: e.target.value }))}
-                  />
-                </label>
               </div>
+
+              <label className="ws-field">
+                <span>GitHub Fine-Grained Token</span>
+                <input
+                  type="password"
+                  dir="ltr"
+                  placeholder="github_pat_..."
+                  value={cfg.token}
+                  onChange={(e) => setCfg((c) => ({ ...c, token: e.target.value }))}
+                />
+              </label>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="submit" className="btn btn-primary">

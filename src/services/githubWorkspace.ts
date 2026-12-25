@@ -2,6 +2,8 @@ export interface GitHubRepoConfig {
   owner: string;
   repo: string;
   branch: string;
+  /** Fork owner where the AI agent commits & opens PRs to `owner/repo` */
+  forkOwner: string;
   token: string;
 }
 
@@ -41,6 +43,7 @@ export const DEFAULT_GITHUB_CONFIG: GitHubRepoConfig = {
   owner: 'aref-asadi',
   repo: 'md-book',
   branch: 'main',
+  forkOwner: 'contrarianist',
   token: '',
 };
 
@@ -53,6 +56,7 @@ export function loadGitHubConfig(): GitHubRepoConfig {
       owner: parsed.owner?.trim() || DEFAULT_GITHUB_CONFIG.owner,
       repo: parsed.repo?.trim() || DEFAULT_GITHUB_CONFIG.repo,
       branch: parsed.branch?.trim() || DEFAULT_GITHUB_CONFIG.branch,
+      forkOwner: parsed.forkOwner?.trim() || DEFAULT_GITHUB_CONFIG.forkOwner,
       token: parsed.token?.trim() || '',
     };
   } catch {
@@ -67,6 +71,7 @@ export function saveGitHubConfig(cfg: GitHubRepoConfig): void {
       owner: cfg.owner.trim() || DEFAULT_GITHUB_CONFIG.owner,
       repo: cfg.repo.trim() || DEFAULT_GITHUB_CONFIG.repo,
       branch: cfg.branch.trim() || DEFAULT_GITHUB_CONFIG.branch,
+      forkOwner: cfg.forkOwner.trim() || DEFAULT_GITHUB_CONFIG.forkOwner,
       token: cfg.token.trim(),
     })
   );
@@ -428,6 +433,7 @@ export function buildBookTaskMd(opts: {
   author?: string;
   chapters: BookChapterSourceSpec[];
   notes?: string;
+  repoCfg?: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>;
 }): string {
   const chapterRows =
     opts.chapters.length > 0
@@ -439,17 +445,20 @@ export function buildBookTaskMd(opts: {
           .join('\n')
       : '| 01 | کل کتاب | `sources/` | `chapters/01-ch01.md` و فصل‌های بعدی |';
 
+  const upstream = opts.repoCfg ? `${opts.repoCfg.owner}/${opts.repoCfg.repo}` : 'aref-asadi/md-book';
+  const fork = opts.repoCfg ? `${opts.repoCfg.forkOwner}/${opts.repoCfg.repo}` : 'contrarianist/md-book';
+
   return [
     `# مأموریت پروژه ترجمه کتاب: ${opts.title}`,
     '',
-    `- **مسیر پروژه:** \`workspace/${opts.slug}/\``,
+    `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
     opts.author?.trim() ? `- **نویسنده:** ${opts.author.trim()}` : '',
     '- **هدف:** ترجمه کامل، روان و وفادارِ تمام فایل‌های منبع داخل `sources/` به فارسی (بدون هیچ‌گونه حذف یا خلاصه‌سازی) و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
-    opts.notes?.trim() ? `- **توضیحات تکمیلی کاربر:** ${opts.notes.trim()}` : '',
+    opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## نقشه فایل‌های منبع و خروجی',
     '',
-    '| ردیف | عنوان بخش/فصل | فایل منبع | فایل خروجی پیشنهادی |',
+    '| ردیف | عنوان بخش/فصل | فایل منبع | فایل خروجی |',
     '|---|---|---|---|',
     chapterRows,
     '',
@@ -459,79 +468,88 @@ export function buildBookTaskMd(opts: {
     '- **سلسله‌مراتب تیترها:** جداکننده بخش با `:::part بخش اول` (بدون `#` داخل بلوک)؛ پیشگفتار/پیوست با `#`؛ عنوان فصل با `## فصل اول` و خط بعد عنوان فصل؛ زیرعنوان‌های داخل متن با `###` (راست‌چین و خارج از فهرست مطالب).',
     '- **بلوک‌ها و المان‌ها:** نقل‌قول آغاز فصل با `:::epigraph`، نقل‌قول داخل متن با `>`، جداکننده صحنه با `---`، جدول با سینتکس استاندارد Markdown (و در صورت داشتن عنوان، یک خط قبلش `جدول: عنوان`)، و پاورقی‌ها با پیشوند شماره فصل (مثل `[^c1-1]`) تا بین فایل‌ها تداخل نکنند.',
     '- **تصاویر:** در صورت وجود نمودار یا عکس داخل فایل‌های منبع، آن‌ها را در `assets/` استخراج کن و با `![توضیح فارسی](assets/file.png)` ارجاع بده (پیشوند «شکل ۱» خودکار ساخته می‌شود).',
-    '- روش اجرا، ابزارهای استخراج و ترتیب انجام فصل‌ها به تشخیص خودت است؛ کیفیت ترجمه، کامل بودن متن و رعایت دقیق قرارداد خروجی اولویت اصلی است.',
+    '',
+    '## گردش کار گیت و محدوده تغییرات',
+    `- **محدوده مجاز:** هیچ فایلی خارج از \`workspace/${opts.slug}/\` را تغییر نده.`,
+    `- خروجی‌ها را تیکه‌تیکه (فصل‌به‌فصل) روی ریپوی فورک (\`${fork}\`) ثبت و مرج کن، و در پایان یک **Pull Request** به مخزن اصلی (\`${upstream}\`) ارسال کن.`,
     '',
   ]
     .filter((line) => line !== undefined)
     .join('\n');
 }
 
-export function buildResearchMetaMd(opts: {
-  title: string;
-  author?: string;
-  university?: string;
-  faculty?: string;
-  degree?: string;
-  supervisor?: string;
-  year?: string;
-}): string {
-  const lines = [
+export function buildResearchMetaMd(opts: { slug: string }): string {
+  return [
     '---',
     'preset: academic-alborz-thesis',
-    `title: ${opts.title.trim()}`,
-  ];
-  if (opts.author?.trim()) lines.push(`author: ${opts.author.trim()}`);
-  lines.push(`year: ${opts.year?.trim() || '۱۴۰۵'}`);
-  if (opts.university?.trim()) lines.push(`university: ${opts.university.trim()}`);
-  if (opts.faculty?.trim()) lines.push(`faculty: ${opts.faculty.trim()}`);
-  if (opts.degree?.trim()) lines.push(`degree: ${opts.degree.trim()}`);
-  if (opts.supervisor?.trim()) lines.push(`supervisor: ${opts.supervisor.trim()}`);
-  lines.push('bismillah: true', 'toc: true', 'lot: auto', 'lof: auto', 'loc: auto', '---', '');
-  lines.push(
+    `title: ${opts.slug}`,
+    'bismillah: true',
+    'toc: true',
+    'lot: auto',
+    'lof: auto',
+    'loc: auto',
+    '---',
+    '',
     ':::abstract',
-    '(چکیده فارسی پژوهش پس از تکمیل فصل‌ها در اینجا قرار می‌گیرد.)',
+    '(توسط ایجنت بر اساس پروپوزال و یافته‌های نهایی تکمیل شود.)',
     'کلیدواژه‌ها: ...',
     ':::',
-    ''
-  );
-  return lines.join('\n');
+    '',
+  ].join('\n');
 }
 
 export function buildResearchTaskMd(opts: {
   slug: string;
-  title: string;
-  researchBrief?: string;
-  sourceFileNames: string[];
+  proposalFileName?: string;
+  materialFileNames: string[];
+  notes?: string;
+  repoCfg?: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>;
 }): string {
-  const sourcesList =
-    opts.sourceFileNames.length > 0
-      ? opts.sourceFileNames.map((f) => `- \`sources/${f}\``).join('\n')
-      : '- (در صورت آپلود متریال، فایل‌ها داخل پوشه `sources/` قرار دارند.)';
+  const proposalLine = opts.proposalFileName
+    ? `- \`sources/${opts.proposalFileName}\``
+    : '- (فایل پروپوزال در پوشه `sources/` قرار دارد.)';
+
+  const materialsList =
+    opts.materialFileNames.length > 0
+      ? opts.materialFileNames.map((f) => `- \`sources/materials/${f}\``).join('\n')
+      : '- (در صورت وجود، فایل‌های داده و خروجی‌ها در `sources/materials/` قرار دارند.)';
+
+  const upstream = opts.repoCfg ? `${opts.repoCfg.owner}/${opts.repoCfg.repo}` : 'aref-asadi/md-book';
+  const fork = opts.repoCfg ? `${opts.repoCfg.forkOwner}/${opts.repoCfg.repo}` : 'contrarianist/md-book';
 
   return [
-    `# مأموریت پروژه پژوهشی: ${opts.title}`,
+    `# مأموریت نگارش گزارش پایان‌نامه: ${opts.slug}`,
     '',
-    `- **مسیر پروژه:** \`workspace/${opts.slug}/\``,
-    '- **هدف:** انجام پژوهش عمیق (Deep Research) با تکیه بر متریال موجود در `sources/` و منابع معتبر علمی، و نگارش گزارش کامل در ساختار استاندارد پایان‌نامه برای موتور `md-book`.',
-    opts.researchBrief?.trim() ? `\n## شرح پژوهش و سؤالات تحقیق\n${opts.researchBrief.trim()}\n` : '',
-    '## متریال موجود در پروژه',
-    sourcesList,
+    `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
+    '- **هدف:** نگارش کامل، علمی و یکپارچه گزارش پایان‌نامه (مطابق استاندارد دانشگاه علوم پزشکی البرز) صرفاً بر اساس **فایل پروپوزال** و **متریال‌ها/خروجی‌های پژوهش** موجود در `sources/`، به همراه Deep Research برای بسط علمی و به‌روزرسانی مستندات.',
+    opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
-    '## ساختار فصول خروجی (در پوشه `chapters/`)',
-    '- `chapters/01-introduction.md` — `# فصل اول: کلیات و بیان مسئله`',
-    '- `chapters/02-literature-review.md` — `# فصل دوم: مرور متون و پیشینه پژوهش`',
-    '- `chapters/03-methodology.md` — `# فصل سوم: مواد و روش‌ها`',
-    '- `chapters/04-results.md` — `# فصل چهارم: یافته‌ها`',
-    '- `chapters/05-discussion-conclusion.md` — `# فصل پنجم: بحث و نتیجه‌گیری`',
-    '- `chapters/99-english-back.md` — (در صورت نیاز) `:::english-abstract`',
+    '## ورودی‌های پروژه',
+    '### ۱. فایل پروپوزال پژوهش',
+    proposalLine,
     '',
-    '## قرارداد خروجی برای موتور `md-book` (قالب پایان‌نامه البرز)',
-    '- `00-meta.md` شامل Frontmatter و چکیده است؛ پس از تکمیل فصل‌ها چکیده (`:::abstract`) و در صورت نیاز `:::abbreviations` را در آن به‌روزرسانی کن. داخل فایل‌های `chapters/` هیچ Frontmatter نگذار.',
-    '- زیرتیترها (`##`، `###`، `####`) را **بدون شماره دستی** بنویس (شماره‌گذاری خودکار توسط موتور انجام می‌شود).',
-    '- جداول: یک خط قبل از جدول `جدول: عنوان جدول {#tbl:id}` (برای جدول انگلیسی/عریض: `{#tbl:id ltr compact}`) و ارجاع داخل متن `[@tbl:id]`.',
-    '- فرمول‌های مستقل: با `$$ ... $$` (LaTeX استاندارد). تصاویر/نمودارها در `assets/` با `![توضیح](assets/fig.png)`.',
-    '- **منابع علمی (Vancouver خودکار):** در متن از کلیدهای استناد `[@key]` استفاده کن و لیست منابع را داخل بلوک ` ```references ` (فرمت JSON آرایه‌ای با فیلدهای `key, type, author, title, journal, year, volume, pages, doi`) در انتهای فایل یا در `references.json` قرار بده.',
-    '- روش پژوهش، عمق تحلیل و ساختار داخلی هر فصل به تشخیص خودت است؛ دقت علمی، استنادهای واقعی و رعایت قرارداد خروجی اولویت اصلی است.',
+    '### ۲. متریال‌ها، داده‌ها و خروجی‌های نتایج',
+    materialsList,
+    '',
+    '## نقشه تولید بخش‌ها (تیکه‌تیکه در پوشه `chapters/`)',
+    '- **`00-meta.md`:** تمام اطلاعات شناسنامه‌ای (عنوان فارسی و انگلیسی، نویسنده، دانشگاه، دانشکده، مقطع، استاد راهنما و مشاور، سال) را از روی فایل پروپوزال استخراج و جایگزین کن؛ صفحات مقدماتی (`:::declaration`، `:::copyright`، `:::abstract`، `:::abbreviations`) را تکمیل کن.',
+    '- **`chapters/01-introduction.md` (`# فصل اول: کلیات و بیان مسئله`):** تماماً از روی پروپوزال بسط داده شود.',
+    '- **`chapters/02-literature-review.md` (`# فصل دوم: مرور متون و پیشینه پژوهش`):** تماماً از روی پروپوزال و با پژوهش عمیق (Deep Research) بسط داده شود.',
+    '- **`chapters/03-methodology.md` (`# فصل سوم: مواد و روش‌ها`):** چارچوب اصلی از روی پروپوزال بسط داده شود و جزئیات اجرایی/آنالیزهای واقعی از روی فایل‌های `sources/materials/` تکمیل گردد.',
+    '- **`chapters/04-results.md` (`# فصل چهارم: یافته‌ها`):** به‌طور کامل بر اساس متریال‌ها، داده‌ها، جداول و نمودارهای `sources/materials/` نگارش شود.',
+    '- **`chapters/05-discussion-conclusion.md` (`# فصل پنجم: بحث و نتیجه‌گیری`):** به‌طور کامل بر اساس مقایسه یافته‌های فصل ۴ با مقالات و پیشینه پژوهش نگارش شود.',
+    '- **`chapters/99-english-back.md`:** در صورت وجود مشخصات انگلیسی در پروپوزال، `:::english-declaration` و `:::english-abstract` را اضافه کن.',
+    '',
+    '## یکپارچگی منابع و قرارداد خروجی `md-book`',
+    '- **یکپارچگی منابع (بسیار مهم):** تمام کلیدهای استناد در تمام فصول (`[@authorYear]`) باید به یک منبع واحد و یکپارچه در فایل **`references.json`** (آرایه JSON با فیلدهای `key, type, author, title, journal, year, volume, pages, doi`) متصل باشند تا شماره‌گذاری Vancouver در کل پایان‌نامه بدون تکرار و تعارض تولید شود. در تمام فصول از تکرار یک منبع با دو کلید متفاوت خودداری کن.',
+    '- داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار و اول زیرتیترها (`##`، `###`، `####`) شماره دستی ننویس.',
+    '- جداول: یک خط قبل از جدول `جدول: عنوان جدول {#tbl:id}` (برای جدول انگلیسی/عریض `{#tbl:id ltr compact}`) و ارجاع در متن `[@tbl:id]`.',
+    '- شکل‌ها و نمودارها: فایل‌های تصویری را در `assets/` بگذار و با `![عنوان شکل](assets/fig1.png)` یا `![نمودار: عنوان نمودار](assets/chart1.png)` ارجاع بده.',
+    '- فرمول‌های مستقل: با `$$ ... $$` (LaTeX استاندارد).',
+    '',
+    '## گردش کار گیت و محدوده تغییرات',
+    `- **محدوده مجاز:** هیچ فایلی خارج از \`workspace/${opts.slug}/\` را تغییر نده.`,
+    `- خروجی‌ها را تیکه‌تیکه (فصل‌به‌فصل) روی ریپوی فورک (\`${fork}\`) ثبت و مرج کن، و پس از تکمیل کل پروژه یک **Pull Request** به مخزن اصلی (\`${upstream}\`) ارسال کن.`,
     '',
   ]
     .filter((line) => line !== undefined)
@@ -539,5 +557,7 @@ export function buildResearchTaskMd(opts: {
 }
 
 export function buildShortAgentPrompt(cfg: GitHubRepoConfig, slug: string): string {
-  return `به ریپوی ${cfg.owner}/${cfg.repo} (شاخه ${cfg.branch}) متصل شو و پروژه داخل مسیر workspace/${slug}/ را طبق فایل workspace/${slug}/TASK.md انجام بده. خروجی هر بخش را در مسیرهای مشخص‌شده در همان پوشه commit کن.`;
+  const fork = `${cfg.forkOwner}/${cfg.repo}`;
+  const upstream = `${cfg.owner}/${cfg.repo}`;
+  return `به ریپوی فورک‌شده ${fork} (شاخه ${cfg.branch}) متصل شو و وارد دایرکتوری workspace/${slug}/ شو. فایل workspace/${slug}/TASK.md را بخوان و مأموریت را تیکه‌تیکه اجرا کن. فقط داخل workspace/${slug}/ تغییر بده، کار را در فورک مرج کن و در پایان یک Pull Request به مخزن اصلی ${upstream} ارسال کن.`;
 }
