@@ -10,7 +10,7 @@
 
 | ردیف | عنوان بخش/فصل | فایل منبع انگلیسی (`.md`) | فایل خروجی فارسی (`.md`) |
 |---|---|---|---|
-| 01 | 01 single chapter | `sources/01-01-single-chapter.md` | `chapters/01-01-single-chapter.md` |
+| 01 | single chapter | `sources/01-single-chapter-en.md` | `chapters/01-single-chapter.md` |
 
 ## قرارداد خروجی برای موتور `md-book` (قالب پاب‌لب)
 - `00-meta.md` از قبل آماده شده است؛ در صورت نیاز تقدیم‌نامه (`:::dedication`) یا زیرعنوان را در آن تکمیل کن. داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار.
