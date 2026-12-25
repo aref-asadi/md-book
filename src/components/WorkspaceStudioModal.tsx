@@ -21,16 +21,19 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BOOK_TRANSLATION_TONES,
   buildBookChapterFileNames,
   buildBookMetaMd,
   buildBookTaskMd,
   buildResearchMetaMd,
   buildResearchTaskMd,
   buildShortAgentPrompt,
+  DEFAULT_BOOK_TRANSLATION_TONE,
   deleteFileFromGitHub,
   deleteProjectFromGitHub,
   DOCLING_BATCH_COMMAND,
   fetchGitHubFileText,
+  getBookTranslationTone,
   listAllProjectFiles,
   listGitHubWorkspaceProjects,
   loadGitHubConfig,
@@ -42,6 +45,7 @@ import {
   slugifyProjectName,
   uploadFileToGitHub,
   type BookChapterSourceSpec,
+  type BookTranslationToneId,
   type GitHubRepoConfig,
   type GitHubWorkspaceProject,
   type LoadedGitHubProject,
@@ -64,6 +68,7 @@ interface WorkspaceStudioModalProps {
 
 const FILE_CATEGORY_LABELS: Record<ProjectFileItem['category'], string> = {
   task: 'دستورالعمل',
+  glossary: 'واژه‌نامه',
   meta: 'شناسنامه',
   source: 'منبع خام',
   chapter: 'فصل خروجی',
@@ -89,6 +94,9 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [busyActionLabel, setBusyActionLabel] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [projectToneOverrides, setProjectToneOverrides] = useState<
+    Record<string, BookTranslationToneId>
+  >({});
 
   // Per-project expandable file manager & backup copy drawer
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
@@ -101,6 +109,9 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [slug, setSlug] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('۱۴۰۵');
+  const [translationTone, setTranslationTone] = useState<BookTranslationToneId>(
+    DEFAULT_BOOK_TRANSLATION_TONE
+  );
   const [notes, setNotes] = useState('');
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [chapterQueue, setChapterQueue] = useState<QueuedChapterFile[]>([]);
@@ -110,6 +121,8 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
   const [proposalFile, setProposalFile] = useState<File | null>(null);
   const [materialFiles, setMaterialFiles] = useState<File[]>([]);
   const [creatingProgress, setCreatingProgress] = useState<string>('');
+
+  const activeToneProfile = getBookTranslationTone(translationTone);
 
   const refreshProjects = async (activeCfg = cfg) => {
     setLoadingList(true);
@@ -170,18 +183,25 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
     }
   };
 
-  const handleRegenerateTask = async (proj: GitHubWorkspaceProject) => {
+  const handleRegenerateTask = async (
+    proj: GitHubWorkspaceProject,
+    explicitTone?: BookTranslationToneId
+  ) => {
     if (!cfg.token) {
       setErrorMsg('برای به‌روزرسانی TASK.md، ابتدا توکن را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
       setTab('settings');
       return;
     }
+    const toneToUse = explicitTone ?? projectToneOverrides[proj.slug];
     setBusySlug(proj.slug);
     setBusyActionLabel('آپدیت TASK...');
     setErrorMsg('');
     try {
-      await regenerateProjectTaskMd(cfg, proj);
-      onNotify(`فایل TASK.md پروژه «${proj.slug}» مطابق فایل‌های فعلی و قالب جدید به‌روزرسانی شد.`);
+      await regenerateProjectTaskMd(cfg, proj, toneToUse);
+      const toneNote = toneToUse
+        ? ` با لحن «${getBookTranslationTone(toneToUse).shortLabel}»`
+        : '';
+      onNotify(`فایل TASK.md پروژه «${proj.slug}»${toneNote} مطابق فایل‌های فعلی به‌روزرسانی شد.`);
       await refreshProjects(cfg);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'خطا در به‌روزرسانی TASK.md');
@@ -445,6 +465,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           author,
           year,
           coverAssetPath,
+          translationTone,
         });
         await uploadFileToGitHub(
           cfg,
@@ -457,6 +478,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
           slug: finalSlug,
           title,
           author,
+          translationTone,
           chapters: chapterSpecs,
           assetFileNames: uploadedAssets,
           notes,
@@ -632,6 +654,9 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                     const chapterOutputs = proj.outputMdPaths.filter(
                       (p) => !/\/00-meta\.md$/i.test(p)
                     ).length;
+                    const isLikelyThesis = proj.sourcePaths.some((p) =>
+                      /\/sources\/(?:proposal\.|materials\/)/i.test(p)
+                    );
 
                     return (
                       <div key={proj.slug} className="ws-project-card-wrap">
@@ -674,6 +699,32 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                               {copiedKey === `prompt:${proj.slug}` ? <Check size={13} /> : <Copy size={13} />}
                               <span>{copiedKey === `prompt:${proj.slug}` ? 'کپی شد' : 'پرامپت ایجنت'}</span>
                             </button>
+
+                            {!isLikelyThesis && (
+                              <select
+                                className="ws-tone-select-inline"
+                                disabled={isBusy}
+                                value={projectToneOverrides[proj.slug] ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value as BookTranslationToneId | '';
+                                  if (!val) return;
+                                  setProjectToneOverrides((prev) => ({
+                                    ...prev,
+                                    [proj.slug]: val,
+                                  }));
+                                  handleRegenerateTask(proj, val);
+                                }}
+                                aria-label="انتخاب لحن ترجمه و آپدیت TASK"
+                                title="انتخاب لحن ترجمه برای بازنویسی فوری TASK.md"
+                              >
+                                <option value="">لحن ترجمه...</option>
+                                {BOOK_TRANSLATION_TONES.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.shortLabel}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
 
                             <button
                               type="button"
@@ -923,6 +974,26 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                     </label>
                   </div>
 
+                  <label className="ws-field">
+                    <span>حیطه و لحن ترجمه (شخصی‌سازی پرامپت `TASK.md`)</span>
+                    <select
+                      className="ws-tone-select"
+                      value={translationTone}
+                      onChange={(e) =>
+                        setTranslationTone(e.target.value as BookTranslationToneId)
+                      }
+                    >
+                      {BOOK_TRANSLATION_TONES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                      مناسب برای: {activeToneProfile.domains} — به همراه قوانین ثابت ترجمه کامل و بدون حذفیات، نثر انسانی روان و واژه‌نامه یکپارچه (`glossary.md`).
+                    </span>
+                  </label>
+
                   <div className="ws-upload-box">
                     <div className="ws-upload-header">
                       <strong>۱. تصویر جلد کتاب (اختیاری)</strong>
@@ -1160,7 +1231,7 @@ export const WorkspaceStudioModal: React.FC<WorkspaceStudioModalProps> = ({
                   rows={2}
                   placeholder={
                     kind === 'book'
-                      ? 'مثلاً: لحن ترجمه روان و ژورنالیستی باشد...'
+                      ? 'مثلاً: لحن طنزآمیز نویسنده حفظ شود و اصطلاحات تاریخی توضیح کوتاه داشته باشند...'
                       : 'مثلاً: تمرکز ویژه روی مقایسه نتایج جدول ۲ با مقالات ۲۰۲۴ تا ۲۰۲۶...'
                   }
                   value={notes}

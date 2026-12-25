@@ -9,6 +9,59 @@ export interface GitHubRepoConfig {
 
 export type WorkspaceProjectKind = 'book' | 'research';
 
+export type BookTranslationToneId = 'analytical' | 'modern-business' | 'narrative';
+
+export interface BookTranslationToneProfile {
+  id: BookTranslationToneId;
+  label: string;
+  shortLabel: string;
+  domains: string;
+  guidance: string[];
+}
+
+export const BOOK_TRANSLATION_TONES: BookTranslationToneProfile[] = [
+  {
+    id: 'analytical',
+    label: 'فکری، تحلیلی و علمی (فلسفه، سیاسی، اجتماعی، علمی، اقتصاد نظری)',
+    shortLabel: 'فکری و تحلیلی',
+    domains: 'فلسفه، فلسفه سیاسی، علوم اجتماعی، تاریخ تحلیلی، ترویج علم، اقتصاد نظری، سیاست و حقوق',
+    guidance: [
+      'نثر فصیح، دقیق و روشن (به‌دور از تکلف و نثر خشک دانشگاهی) باشد.',
+      'جملات بلند و تودرتو را بدون افت دقت منطقیِ استدلال به جملات فارسی کوتاه‌تر و شفاف بشکن.',
+      'تمایز دقیق مفاهیم و اصطلاحات تخصصی را حفظ کن و در اولین کاربردِ اصطلاحات کلیدی، معادل انگلیسی آن‌ها را در پرانتز بیاور.',
+    ],
+  },
+  {
+    id: 'modern-business',
+    label: 'کاربردی، کسب‌وکار و مدرن (استارتاپ، کارآفرینی، اقتصاد و مالی، فناوری)',
+    shortLabel: 'کسب‌وکار و مدرن',
+    domains: 'کارآفرینی، استارتاپ، مدیریت، اقتصاد و بازار مالی، فناوری، بازاریابی و توسعه فردی',
+    guidance: [
+      'نثر زنده، مدرن، سرراست و ژورنالیستی با جملات کوتاه و ریتم خواندنی باشد.',
+      'از اصطلاحات جاافتاده بازار و اکوسیستم به‌شکل طبیعی استفاده کن و از لحن اداری یا کتابیِ سنگین کاملاً پرهیز کن.',
+      'استدلال‌های عددی، روندهای بازار و مثال‌های عملی را شفاف و بدون ابهام منتقل کن.',
+    ],
+  },
+  {
+    id: 'narrative',
+    label: 'روایی، عمومی و جستار (زندگینامه، تاریخ روایی، جستار، گزارش بلند)',
+    shortLabel: 'روایی و عمومی',
+    domains: 'زندگینامه، تاریخ روایی، جستارهای اجتماعی و فرهنگی، خاطره‌نگاری، گزارش‌های بلند و آثار عمومی',
+    guidance: [
+      'نثر داستان‌گو، طبیعی، ملموس و خوش‌خوان باشد و ریتم روایت، طنز و صدای نویسنده حفظ شود.',
+      'ظرافت‌های فرهنگی و کنایه‌ها را به‌شکل طبیعی به فارسی برگردان و در صورت نیاز برای ارجاعات بومی یا تاریخی پاورقی کوتاه مترجم اضافه کن.',
+    ],
+  },
+];
+
+export const DEFAULT_BOOK_TRANSLATION_TONE: BookTranslationToneId = 'analytical';
+
+export function getBookTranslationTone(id?: string): BookTranslationToneProfile {
+  return (
+    BOOK_TRANSLATION_TONES.find((t) => t.id === id) ?? BOOK_TRANSLATION_TONES[0]
+  );
+}
+
 export interface GitHubWorkspaceProject {
   slug: string;
   /** Ordered list of output markdown paths (00-meta.md, chapters/*.md, index.md, etc.) */
@@ -21,6 +74,8 @@ export interface GitHubWorkspaceProject {
   refPath?: string;
   /** Path to TASK.md if present */
   taskPath?: string;
+  /** Path to glossary.md if present */
+  glossaryPath?: string;
   /** Whether TASK.md exists in this project */
   hasTaskFile: boolean;
   /** Every blob path under workspace/<slug>/ (used for full project deletion) */
@@ -30,7 +85,7 @@ export interface GitHubWorkspaceProject {
 export interface ProjectFileItem {
   repoPath: string;
   relPath: string;
-  category: 'task' | 'meta' | 'source' | 'chapter' | 'asset' | 'ref';
+  category: 'task' | 'glossary' | 'meta' | 'source' | 'chapter' | 'asset' | 'ref';
   isText: boolean;
 }
 
@@ -160,6 +215,15 @@ export function listAllProjectFiles(project: GitHubWorkspaceProject): ProjectFil
     });
   }
 
+  if (project.glossaryPath) {
+    items.push({
+      repoPath: project.glossaryPath,
+      relPath: strip(project.glossaryPath),
+      category: 'glossary',
+      isText: true,
+    });
+  }
+
   for (const p of project.outputMdPaths) {
     const rel = strip(p);
     const isMeta = /^(?:00-meta|meta|frontmatter)\.md$/i.test(rel);
@@ -210,6 +274,7 @@ function isExcludedMdFile(fileName: string): boolean {
   return (
     upper === 'README.MD' ||
     upper === 'TASK.MD' ||
+    upper === 'GLOSSARY.MD' ||
     upper === 'NOTES.MD' ||
     upper.startsWith('PROMPT')
   );
@@ -263,6 +328,11 @@ export function groupTreeEntriesIntoProjects(
     if (subParts.length === 1 && fileName.toUpperCase() === 'TASK.MD') {
       proj.hasTaskFile = true;
       proj.taskPath = fullPath;
+      continue;
+    }
+
+    if (subParts.length === 1 && fileName.toUpperCase() === 'GLOSSARY.MD') {
+      proj.glossaryPath = fullPath;
       continue;
     }
 
@@ -582,11 +652,17 @@ function parseSimpleMetaFrontmatter(metaMd: string | null): {
   preset?: string;
   title?: string;
   author?: string;
+  translationTone?: BookTranslationToneId;
 } {
   if (!metaMd) return {};
   const match = metaMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return {};
-  const out: { preset?: string; title?: string; author?: string } = {};
+  const out: {
+    preset?: string;
+    title?: string;
+    author?: string;
+    translationTone?: BookTranslationToneId;
+  } = {};
   for (const rawLine of match[1].split(/\r?\n/)) {
     const idx = rawLine.indexOf(':');
     if (idx <= 0) continue;
@@ -598,6 +674,10 @@ function parseSimpleMetaFrontmatter(metaMd: string | null): {
     if (key === 'preset') out.preset = val;
     if (key === 'title') out.title = val;
     if (key === 'author') out.author = val;
+    if (key === 'translation_tone') {
+      const matched = BOOK_TRANSLATION_TONES.find((t) => t.id === val);
+      if (matched) out.translationTone = matched.id;
+    }
   }
   return out;
 }
@@ -609,7 +689,8 @@ function parseSimpleMetaFrontmatter(metaMd: string | null): {
 export function buildTaskMdFromExistingProject(
   project: GitHubWorkspaceProject,
   metaContent: string | null,
-  repoCfg: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>
+  repoCfg: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>,
+  toneOverride?: BookTranslationToneId
 ): string {
   const meta = parseSimpleMetaFrontmatter(metaContent);
   const sourcesPrefix = `workspace/${project.slug}/sources/`;
@@ -664,6 +745,7 @@ export function buildTaskMdFromExistingProject(
     slug: project.slug,
     title: meta.title || project.slug,
     author: meta.author,
+    translationTone: toneOverride ?? meta.translationTone ?? DEFAULT_BOOK_TRANSLATION_TONE,
     chapters,
     assetFileNames,
     repoCfg,
@@ -672,7 +754,8 @@ export function buildTaskMdFromExistingProject(
 
 export async function regenerateProjectTaskMd(
   cfg: GitHubRepoConfig,
-  project: GitHubWorkspaceProject
+  project: GitHubWorkspaceProject,
+  toneOverride?: BookTranslationToneId
 ): Promise<string> {
   if (!cfg.token) {
     throw new Error('برای به‌روزرسانی TASK.md در گیت‌هاب، ابتدا Fine-Grained Token را در تب «اتصال به گیت‌هاب» ذخیره کنید.');
@@ -688,7 +771,7 @@ export async function regenerateProjectTaskMd(
     }
   }
 
-  const nextTaskMd = buildTaskMdFromExistingProject(project, metaContent, cfg);
+  const nextTaskMd = buildTaskMdFromExistingProject(project, metaContent, cfg, toneOverride);
   await uploadFileToGitHub(
     cfg,
     `workspace/${project.slug}/TASK.md`,
@@ -704,6 +787,7 @@ export function buildBookMetaMd(opts: {
   author?: string;
   year?: string;
   coverAssetPath?: string;
+  translationTone?: BookTranslationToneId;
 }): string {
   const lines = [
     '---',
@@ -713,6 +797,9 @@ export function buildBookMetaMd(opts: {
   if (opts.subtitle?.trim()) lines.push(`subtitle: ${opts.subtitle.trim()}`);
   if (opts.author?.trim()) lines.push(`author: ${opts.author.trim()}`);
   lines.push('publisher: پاب‌لب', `year: ${opts.year?.trim() || '۱۴۰۵'}`);
+  if (opts.translationTone) {
+    lines.push(`translation_tone: ${opts.translationTone}`);
+  }
   if (opts.coverAssetPath) {
     lines.push(`cover_image: ${opts.coverAssetPath}`, 'cover_full_image: true');
   }
@@ -731,11 +818,13 @@ export function buildBookTaskMd(opts: {
   slug: string;
   title: string;
   author?: string;
+  translationTone?: BookTranslationToneId;
   chapters: BookChapterSourceSpec[];
   assetFileNames?: string[];
   notes?: string;
   repoCfg?: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>;
 }): string {
+  const tone = getBookTranslationTone(opts.translationTone);
   const chapterRows =
     opts.chapters.length > 0
       ? opts.chapters
@@ -761,8 +850,18 @@ export function buildBookTaskMd(opts: {
     '',
     `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
     opts.author?.trim() ? `- **نویسنده:** ${opts.author.trim()}` : '',
-    '- **هدف:** ترجمه کامل، روان و وفادارِ تمام فایل‌های منبع Markdown (متن اصلی انگلیسی در `sources/`) به فارسی — بدون هیچ‌گونه حذف یا خلاصه‌سازی — و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
+    `- **پروفایل لحن انتخاب‌شده:** ${tone.label}`,
+    '- **هدف:** ترجمه **کامل، انسانی و بدون هیچ‌گونه حذفیات** از تمام فایل‌های منبع Markdown (متن اصلی انگلیسی در `sources/`) به فارسی روان و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
+    '',
+    '## اصول ثابت کیفیت ترجمه (بسیار مهم)',
+    '- **کامل و بدون حذفیات:** هیچ جمله، مثال، قید، استدلال یا پاورقی را حذف یا خلاصه نکن.',
+    '- **قابل‌فهم در اولین خوانش:** جملات طولانی و پیچیده انگلیسی را به جملات فارسی کوتاه‌تر، ساده‌تر و روشن تبدیل کن تا مخاطب بدون نیاز به دوباره‌خوانی منظور را کامل بفهمد.',
+    '- **نثر طبیعی انسانی (پرهیز از ترجمه‌زدگی):** از ساختارهای مجهول و خشکِ ترجمه‌زده (مثل «توسط X انجام شد»، «مورد بررسی قرار گرفت»، «دارای اهمیت می‌باشد») پرهیز کن و از افعال و ترکیب‌های طبیعی فارسی استفاده کن.',
+    '- **واژه‌نامه یکپارچه (`glossary.md`):** معادل فارسیِ اصطلاحات کلیدی کتاب را در `glossary.md` ثبت کن و در تمام فصل‌ها دقیقاً از همان معادل‌ها استفاده کن.',
+    '',
+    `## راهنمای لحن این کتاب (${tone.shortLabel})`,
+    ...tone.guidance.map((line) => `- ${line}`),
     '',
     '## نقشه فایل‌های منبع و خروجی',
     '> **قرارداد نام‌گذاری و ملاک نهایی:** تمام فایل‌های ورودی در `sources/` به فرمت Markdown (`.md`) و با پسوند `-en.md` هستند (مثل `sources/01-single-chapter-en.md`). خروجی ترجمه‌شده هر فایل باید با همان نام و بدون `-en` در پوشه `chapters/` ذخیره شود (مثل `chapters/01-single-chapter.md`). فایل‌های واقعی موجود در `sources/` در لحظه اجرا ملاک نهایی هستند.',
@@ -772,14 +871,14 @@ export function buildBookTaskMd(opts: {
     chapterRows,
     assetsSection,
     '## قرارداد خروجی برای موتور `md-book` (قالب پاب‌لب)',
-    '- `00-meta.md` از قبل آماده شده است؛ در صورت نیاز تقدیم‌نامه (`:::dedication`) یا زیرعنوان را در آن تکمیل کن. داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار.',
-    '- تمام فایل‌های داخل `chapters/` به‌صورت خودکار و به ترتیب عددی در اپلیکیشن به هم متصل می‌شوند.',
+    '- **فایل `00-meta.md` کاملاً قفل و نهایی است:** به هیچ وجه `00-meta.md` را ویرایش، بازنویسی یا حذف نکن. تغییرات تو فقط باید در `chapters/*.md` و `glossary.md` باشد.',
+    '- داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار؛ تمام فایل‌های داخل `chapters/` به‌صورت خودکار و به ترتیب عددی در اپلیکیشن به هم متصل می‌شوند.',
     '- **سلسله‌مراتب تیترها:** جداکننده بخش با `:::part بخش اول` (بدون `#` داخل بلوک)؛ پیشگفتار/پیوست با `#`؛ عنوان فصل با `## فصل اول` و خط بعد عنوان فصل؛ زیرعنوان‌های داخل متن با `###` (راست‌چین و خارج از فهرست مطالب).',
     '- **بلوک‌ها و المان‌ها:** نقل‌قول آغاز فصل با `:::epigraph`، نقل‌قول داخل متن با `>`، جداکننده صحنه با `---`، جدول با سینتکس استاندارد Markdown (و در صورت داشتن عنوان، یک خط قبلش `جدول: عنوان`)، و پاورقی‌ها با پیشوند شماره فصل (مثل `[^c1-1]`) تا بین فایل‌ها تداخل نکنند.',
-    '- **تصاویر:** تصاویر استخراج‌شده در `assets/` قرار دارند؛ مسیرهای تصویر موجود در فایل‌های منبع را به `![توضیح فارسی](assets/file.png)` اصلاح و ترجمه کن (پیشوند «شکل ۱» خودکار ساخته می‌شود).',
+    '- **تصاویر:** تصاویر استخراج‌شده در `assets/` قرار دارند؛ مسیرهای تصویر موجود در فایل‌های منبع را به `![توضیح فارسی](assets/file.png)` اصلاح و ترجمه کن (پیشوند «شکل ۱-۱» خودکار ساخته می‌شود).',
     '',
     '## گردش کار گیت و محدوده تغییرات',
-    `- **محدوده مجاز:** هیچ فایلی خارج از \`workspace/${opts.slug}/\` را تغییر نده.`,
+    `- **محدوده مجاز:** هیچ فایلی خارج از \`workspace/${opts.slug}/\` را تغییر نده و به \`00-meta.md\` و فایل‌های \`sources/\` دست نزن.`,
     `- خروجی‌ها را تیکه‌تیکه (فصل‌به‌فصل) روی ریپوی فورک (\`${fork}\`) ثبت و مرج کن، و در پایان یک **Pull Request** به مخزن اصلی (\`${upstream}\`) ارسال کن.`,
     '',
   ]
@@ -878,5 +977,5 @@ export function buildResearchTaskMd(opts: {
 export function buildShortAgentPrompt(cfg: GitHubRepoConfig, slug: string): string {
   const fork = `${cfg.forkOwner}/${cfg.repo}`;
   const upstream = `${cfg.owner}/${cfg.repo}`;
-  return `به ریپوی فورک‌شده ${fork} (شاخه ${cfg.branch}) متصل شو و وارد دایرکتوری workspace/${slug}/ شو. فایل workspace/${slug}/TASK.md را بخوان و مأموریت را تیکه‌تیکه اجرا کن. فقط داخل workspace/${slug}/ تغییر بده، کار را در فورک مرج کن و در پایان یک Pull Request به مخزن اصلی ${upstream} ارسال کن.`;
+  return `به ریپوی فورک‌شده ${fork} (شاخه ${cfg.branch}) متصل شو و وارد دایرکتوری workspace/${slug}/ شو. فایل workspace/${slug}/TASK.md را بخوان و مأموریت را تیکه‌تیکه اجرا کن. فقط داخل workspace/${slug}/ تغییر بده (در پروژه‌های کتاب به 00-meta.md دست نزن)، کار را در فورک مرج کن و در پایان یک Pull Request به مخزن اصلی ${upstream} ارسال کن.`;
 }
