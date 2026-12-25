@@ -6,6 +6,7 @@ import {
   buildResearchMetaMd,
   buildResearchTaskMd,
   buildShortAgentPrompt,
+  buildTaskMdFromExistingProject,
   DEFAULT_GITHUB_CONFIG,
   DOCLING_BATCH_COMMAND,
   groupTreeEntriesIntoProjects,
@@ -32,7 +33,7 @@ describe('githubWorkspace service', () => {
     });
   });
 
-  it('groups GitHub tree paths into projects, lists all files (including images for deletion), and filters text files for copy', () => {
+  it('groups GitHub tree paths into projects, tracks allPaths for full deletion, and filters text files for copy', () => {
     const paths = [
       'workspace/README.md',
       'workspace/alpha-book/TASK.md',
@@ -56,6 +57,7 @@ describe('githubWorkspace service', () => {
     const book = projects.find((p) => p.slug === 'alpha-book')!;
     expect(book.hasTaskFile).toBe(true);
     expect(book.taskPath).toBe('workspace/alpha-book/TASK.md');
+    expect(book.allPaths).toHaveLength(9);
 
     const allBookFiles = listAllProjectFiles(book);
     expect(allBookFiles.some((f) => f.relPath === 'assets/cover.jpg' && f.category === 'asset')).toBe(true);
@@ -73,7 +75,38 @@ describe('githubWorkspace service', () => {
 
     const thesis = projects.find((p) => p.slug === 'bio-thesis')!;
     expect(thesis.refPath).toBe('workspace/bio-thesis/references.json');
+    expect(thesis.allPaths).toHaveLength(4);
     expect(listProjectTextFiles(thesis).some((f) => f.category === 'ref')).toBe(true);
+  });
+
+  it('regenerates up-to-date TASK.md from existing Book and Research projects', () => {
+    const [book] = groupTreeEntriesIntoProjects([
+      'workspace/liberty/00-meta.md',
+      'workspace/liberty/sources/01-single-chapter-en.md',
+      'workspace/liberty/assets/cover.jpeg',
+      'workspace/liberty/assets/fig1.png',
+    ]);
+    const bookMeta = `---\npreset: book-startuplab-editorial\ntitle: چپ و راست\nauthor: موری راتبارد\n---`;
+    const regenBookTask = buildTaskMdFromExistingProject(book, bookMeta, DEFAULT_GITHUB_CONFIG);
+    expect(regenBookTask).toContain('# مأموریت پروژه ترجمه کتاب: چپ و راست');
+    expect(regenBookTask).toContain('موری راتبارد');
+    expect(regenBookTask).toContain('sources/01-single-chapter-en.md');
+    expect(regenBookTask).toContain('chapters/01-single-chapter.md');
+    expect(regenBookTask).toContain('assets/fig1.png');
+    expect(regenBookTask).not.toContain('assets/cover.jpeg');
+
+    const [thesis] = groupTreeEntriesIntoProjects([
+      'workspace/my-thesis/00-meta.md',
+      'workspace/my-thesis/sources/proposal.md',
+      'workspace/my-thesis/sources/materials/01-results.md',
+      'workspace/my-thesis/assets/chart1.png',
+    ]);
+    const thesisMeta = `---\npreset: academic-alborz-thesis\ntitle: my-thesis\n---`;
+    const regenThesisTask = buildTaskMdFromExistingProject(thesis, thesisMeta, DEFAULT_GITHUB_CONFIG);
+    expect(regenThesisTask).toContain('# مأموریت نگارش گزارش پایان‌نامه: my-thesis');
+    expect(regenThesisTask).toContain('sources/proposal.md');
+    expect(regenThesisTask).toContain('sources/materials/01-results.md');
+    expect(regenThesisTask).toContain('assets/chart1.png');
   });
 
   it('builds Markdown-only Book & Proposal-driven Research TASK.md with -en.md to .md mapping', () => {
