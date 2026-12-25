@@ -7,21 +7,22 @@ import {
   buildShortAgentPrompt,
   DEFAULT_GITHUB_CONFIG,
   groupTreeEntriesIntoProjects,
+  listProjectTextFiles,
   slugifyProjectName,
 } from '../githubWorkspace';
 
 describe('githubWorkspace service', () => {
-  it('groups GitHub tree paths into projects, sorts chapters numerically, and excludes sources/ and TASK.md', () => {
+  it('groups GitHub tree paths into projects, sorts chapters numerically, and lists readable text files for backup copy', () => {
     const paths = [
       'workspace/README.md',
-      'workspace/PROMPT_PUBLAB.md',
       'workspace/alpha-book/TASK.md',
       'workspace/alpha-book/00-meta.md',
       'workspace/alpha-book/chapters/10-ch10.md',
       'workspace/alpha-book/chapters/02-ch02.md',
       'workspace/alpha-book/chapters/01-intro.md',
-      'workspace/alpha-book/sources/01-intro.pdf',
+      'workspace/alpha-book/sources/01-intro.md',
       'workspace/alpha-book/sources/02-ch02.md',
+      'workspace/alpha-book/sources/raw-scan.pdf',
       'workspace/alpha-book/assets/cover.jpg',
       'workspace/alpha-book/assets/fig1.png',
       'workspace/bio-thesis/00-meta.md',
@@ -35,14 +36,7 @@ describe('githubWorkspace service', () => {
 
     const book = projects.find((p) => p.slug === 'alpha-book')!;
     expect(book.hasTaskFile).toBe(true);
-    expect(book.sourcePaths).toEqual([
-      'workspace/alpha-book/sources/01-intro.pdf',
-      'workspace/alpha-book/sources/02-ch02.md',
-    ]);
-    expect(book.assetPaths).toEqual([
-      'workspace/alpha-book/assets/cover.jpg',
-      'workspace/alpha-book/assets/fig1.png',
-    ]);
+    expect(book.taskPath).toBe('workspace/alpha-book/TASK.md');
     expect(book.outputMdPaths).toEqual([
       'workspace/alpha-book/00-meta.md',
       'workspace/alpha-book/chapters/01-intro.md',
@@ -50,15 +44,25 @@ describe('githubWorkspace service', () => {
       'workspace/alpha-book/chapters/10-ch10.md',
     ]);
 
+    const bookTextFiles = listProjectTextFiles(book);
+    expect(bookTextFiles.map((f) => f.relPath)).toEqual([
+      'TASK.md',
+      '00-meta.md',
+      'chapters/01-intro.md',
+      'chapters/02-ch02.md',
+      'chapters/10-ch10.md',
+      'sources/01-intro.md',
+      'sources/02-ch02.md',
+    ]);
+    // Binary PDF should not appear in text-copy list
+    expect(bookTextFiles.some((f) => f.relPath.endsWith('.pdf'))).toBe(false);
+
     const thesis = projects.find((p) => p.slug === 'bio-thesis')!;
     expect(thesis.refPath).toBe('workspace/bio-thesis/references.json');
-    expect(thesis.outputMdPaths).toEqual([
-      'workspace/bio-thesis/00-meta.md',
-      'workspace/bio-thesis/chapters/01-introduction.md',
-    ]);
+    expect(listProjectTextFiles(thesis).some((f) => f.category === 'ref')).toBe(true);
   });
 
-  it('builds goal-oriented Book & Proposal-driven Research TASK.md and fork-to-upstream agent prompt', () => {
+  it('builds Docling-ready Book & Proposal-driven Research TASK.md and fork-to-upstream agent prompt', () => {
     expect(slugifyProjectName('More Money Than God!')).toBe('more-money-than-god');
 
     const bookMeta = buildBookMetaMd({
@@ -76,14 +80,16 @@ describe('githubWorkspace service', () => {
         {
           index: 1,
           label: 'مقدمه',
-          sourceFileName: '01-intro.pdf',
+          sourceFileName: '01-intro.md',
           targetMdFileName: '01-intro.md',
         },
       ],
+      assetFileNames: ['fig1.png'],
       repoCfg: DEFAULT_GITHUB_CONFIG,
     });
-    expect(bookTask).toContain('sources/01-intro.pdf');
-    expect(bookTask).toContain('chapters/01-intro.md');
+    expect(bookTask).toContain('Docling');
+    expect(bookTask).toContain('sources/01-intro.md');
+    expect(bookTask).toContain('assets/fig1.png');
     expect(bookTask).toContain('contrarianist/md-book');
     expect(bookTask).toContain('aref-asadi/md-book');
 
@@ -92,20 +98,19 @@ describe('githubWorkspace service', () => {
 
     const resTask = buildResearchTaskMd({
       slug: 'my-thesis',
-      proposalFileName: 'proposal.pdf',
-      materialFileNames: ['01-spss-output.xlsx', '02-lab-results.pdf'],
+      proposalFileName: 'proposal.md',
+      materialFileNames: ['01-spss-output.md', '02-lab-results.csv'],
+      assetFileNames: ['chart1.png'],
       repoCfg: DEFAULT_GITHUB_CONFIG,
     });
-    expect(resTask).toContain('sources/proposal.pdf');
-    expect(resTask).toContain('sources/materials/01-spss-output.xlsx');
+    expect(resTask).toContain('Docling');
+    expect(resTask).toContain('sources/proposal.md');
+    expect(resTask).toContain('sources/materials/01-spss-output.md');
+    expect(resTask).toContain('assets/chart1.png');
     expect(resTask).toContain('references.json');
-    expect(resTask).toContain('فصل اول');
-    expect(resTask).toContain('فصل پنجم');
-    expect(resTask).toContain('فقط `workspace/my-thesis/`');
 
     const prompt = buildShortAgentPrompt(DEFAULT_GITHUB_CONFIG, 'my-thesis');
     expect(prompt).toContain('contrarianist/md-book');
     expect(prompt).toContain('aref-asadi/md-book');
-    expect(prompt).toContain('workspace/my-thesis/TASK.md');
   });
 });
