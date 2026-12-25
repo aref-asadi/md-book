@@ -3,6 +3,12 @@ name: Deploy md-book to GitHub Pages
 on:
   push:
     branches: ["main"]
+    paths-ignore:
+      - 'workspace/**'
+      - 'output/**'
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
