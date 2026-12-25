@@ -19,6 +19,8 @@ export interface GitHubWorkspaceProject {
   assetPaths: string[];
   /** Optional references.json or references.bib */
   refPath?: string;
+  /** Path to TASK.md if present */
+  taskPath?: string;
   /** Whether TASK.md exists in this project */
   hasTaskFile: boolean;
 }
@@ -103,6 +105,44 @@ export function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+export function isTextReadablePath(repoPath: string): boolean {
+  return /\.(md|markdown|txt|json|bib|csv|tsv|yaml|yml)$/i.test(repoPath);
+}
+
+export function listProjectTextFiles(
+  project: GitHubWorkspaceProject
+): Array<{ repoPath: string; relPath: string; category: 'task' | 'meta' | 'source' | 'chapter' | 'ref' }> {
+  const prefix = `workspace/${project.slug}/`;
+  const strip = (p: string) => (p.startsWith(prefix) ? p.slice(prefix.length) : p);
+  const items: Array<{
+    repoPath: string;
+    relPath: string;
+    category: 'task' | 'meta' | 'source' | 'chapter' | 'ref';
+  }> = [];
+
+  if (project.taskPath) {
+    items.push({ repoPath: project.taskPath, relPath: strip(project.taskPath), category: 'task' });
+  }
+
+  for (const p of project.outputMdPaths) {
+    const rel = strip(p);
+    const isMeta = /^(?:00-meta|meta|frontmatter)\.md$/i.test(rel);
+    items.push({ repoPath: p, relPath: rel, category: isMeta ? 'meta' : 'chapter' });
+  }
+
+  for (const p of project.sourcePaths) {
+    if (isTextReadablePath(p)) {
+      items.push({ repoPath: p, relPath: strip(p), category: 'source' });
+    }
+  }
+
+  if (project.refPath) {
+    items.push({ repoPath: project.refPath, relPath: strip(project.refPath), category: 'ref' });
+  }
+
+  return items;
+}
+
 function isExcludedMdFile(fileName: string): boolean {
   const upper = fileName.toUpperCase();
   return (
@@ -157,6 +197,7 @@ export function groupTreeEntriesIntoProjects(
 
     if (subParts.length === 1 && fileName.toUpperCase() === 'TASK.MD') {
       proj.hasTaskFile = true;
+      proj.taskPath = fullPath;
       continue;
     }
 
@@ -307,6 +348,14 @@ async function fetchGitHubFileBytes(cfg: GitHubRepoConfig, repoPath: string): Pr
   return new Uint8Array();
 }
 
+export async function fetchGitHubFileText(
+  cfg: GitHubRepoConfig,
+  repoPath: string
+): Promise<string> {
+  const bytes = await fetchGitHubFileBytes(cfg, repoPath);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 export async function loadGitHubWorkspaceProject(
   cfg: GitHubRepoConfig,
   project: GitHubWorkspaceProject
@@ -432,6 +481,7 @@ export function buildBookTaskMd(opts: {
   title: string;
   author?: string;
   chapters: BookChapterSourceSpec[];
+  assetFileNames?: string[];
   notes?: string;
   repoCfg?: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>;
 }): string {
@@ -445,6 +495,13 @@ export function buildBookTaskMd(opts: {
           .join('\n')
       : '| 01 | کل کتاب | `sources/` | `chapters/01-ch01.md` و فصل‌های بعدی |';
 
+  const assetsSection =
+    opts.assetFileNames && opts.assetFileNames.length > 0
+      ? `\n## تصاویر استخراج‌شده در \`assets/\`\n${opts.assetFileNames
+          .map((f) => `- \`assets/${f}\``)
+          .join('\n')}\n`
+      : '';
+
   const upstream = opts.repoCfg ? `${opts.repoCfg.owner}/${opts.repoCfg.repo}` : 'aref-asadi/md-book';
   const fork = opts.repoCfg ? `${opts.repoCfg.forkOwner}/${opts.repoCfg.repo}` : 'contrarianist/md-book';
 
@@ -453,21 +510,21 @@ export function buildBookTaskMd(opts: {
     '',
     `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
     opts.author?.trim() ? `- **نویسنده:** ${opts.author.trim()}` : '',
-    '- **هدف:** ترجمه کامل، روان و وفادارِ تمام فایل‌های منبع داخل `sources/` به فارسی (بدون هیچ‌گونه حذف یا خلاصه‌سازی) و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
+    '- **هدف:** ترجمه کامل، روان و وفادارِ تمام فایل‌های منبع (خروجی Markdown از Docling در `sources/`) به فارسی — بدون هیچ‌گونه حذف یا خلاصه‌سازی — و تولید فایل‌های Markdown آماده صفحه‌آرایی برای موتور `md-book` (قالب پاب‌لب).',
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## نقشه فایل‌های منبع و خروجی',
     '',
-    '| ردیف | عنوان بخش/فصل | فایل منبع | فایل خروجی |',
+    '| ردیف | عنوان بخش/فصل | فایل منبع (Markdown) | فایل خروجی |',
     '|---|---|---|---|',
     chapterRows,
-    '',
+    assetsSection,
     '## قرارداد خروجی برای موتور `md-book` (قالب پاب‌لب)',
     '- `00-meta.md` از قبل آماده شده است؛ در صورت نیاز تقدیم‌نامه (`:::dedication`) یا زیرعنوان را در آن تکمیل کن. داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار.',
     '- تمام فایل‌های داخل `chapters/` به‌صورت خودکار و به ترتیب عددی در اپلیکیشن به هم متصل می‌شوند.',
     '- **سلسله‌مراتب تیترها:** جداکننده بخش با `:::part بخش اول` (بدون `#` داخل بلوک)؛ پیشگفتار/پیوست با `#`؛ عنوان فصل با `## فصل اول` و خط بعد عنوان فصل؛ زیرعنوان‌های داخل متن با `###` (راست‌چین و خارج از فهرست مطالب).',
     '- **بلوک‌ها و المان‌ها:** نقل‌قول آغاز فصل با `:::epigraph`، نقل‌قول داخل متن با `>`، جداکننده صحنه با `---`، جدول با سینتکس استاندارد Markdown (و در صورت داشتن عنوان، یک خط قبلش `جدول: عنوان`)، و پاورقی‌ها با پیشوند شماره فصل (مثل `[^c1-1]`) تا بین فایل‌ها تداخل نکنند.',
-    '- **تصاویر:** در صورت وجود نمودار یا عکس داخل فایل‌های منبع، آن‌ها را در `assets/` استخراج کن و با `![توضیح فارسی](assets/file.png)` ارجاع بده (پیشوند «شکل ۱» خودکار ساخته می‌شود).',
+    '- **تصاویر:** تصاویر استخراج‌شده توسط Docling در `assets/` قرار دارند؛ مسیرهای تصویر موجود در فایل‌های منبع را به `![توضیح فارسی](assets/file.png)` اصلاح و ترجمه کن (پیشوند «شکل ۱» خودکار ساخته می‌شود).',
     '',
     '## گردش کار گیت و محدوده تغییرات',
     `- **محدوده مجاز:** هیچ فایلی خارج از \`workspace/${opts.slug}/\` را تغییر نده.`,
@@ -502,6 +559,7 @@ export function buildResearchTaskMd(opts: {
   slug: string;
   proposalFileName?: string;
   materialFileNames: string[];
+  assetFileNames?: string[];
   notes?: string;
   repoCfg?: Pick<GitHubRepoConfig, 'owner' | 'repo' | 'forkOwner' | 'branch'>;
 }): string {
@@ -514,6 +572,13 @@ export function buildResearchTaskMd(opts: {
       ? opts.materialFileNames.map((f) => `- \`sources/materials/${f}\``).join('\n')
       : '- (در صورت وجود، فایل‌های داده و خروجی‌ها در `sources/materials/` قرار دارند.)';
 
+  const assetsSection =
+    opts.assetFileNames && opts.assetFileNames.length > 0
+      ? `\n### ۳. تصاویر و نمودارهای استخراج‌شده (\`assets/\`)\n${opts.assetFileNames
+          .map((f) => `- \`assets/${f}\``)
+          .join('\n')}\n`
+      : '';
+
   const upstream = opts.repoCfg ? `${opts.repoCfg.owner}/${opts.repoCfg.repo}` : 'aref-asadi/md-book';
   const fork = opts.repoCfg ? `${opts.repoCfg.forkOwner}/${opts.repoCfg.repo}` : 'contrarianist/md-book';
 
@@ -521,7 +586,7 @@ export function buildResearchTaskMd(opts: {
     `# مأموریت نگارش گزارش پایان‌نامه: ${opts.slug}`,
     '',
     `- **مسیر پروژه (محدوده مجاز تغییرات):** فقط \`workspace/${opts.slug}/\``,
-    '- **هدف:** نگارش کامل، علمی و یکپارچه گزارش پایان‌نامه (مطابق استاندارد دانشگاه علوم پزشکی البرز) صرفاً بر اساس **فایل پروپوزال** و **متریال‌ها/خروجی‌های پژوهش** موجود در `sources/`، به همراه Deep Research برای بسط علمی و به‌روزرسانی مستندات.',
+    '- **هدف:** نگارش کامل، علمی و یکپارچه گزارش پایان‌نامه (مطابق استاندارد دانشگاه علوم پزشکی البرز) صرفاً بر اساس **فایل پروپوزال** و **متریال‌ها/خروجی‌های پژوهش** (تبدیل‌شده به Markdown با Docling در `sources/`)، به همراه Deep Research برای بسط علمی و به‌روزرسانی مستندات.',
     opts.notes?.trim() ? `- **توضیحات تکمیلی:** ${opts.notes.trim()}` : '',
     '',
     '## ورودی‌های پروژه',
@@ -530,13 +595,13 @@ export function buildResearchTaskMd(opts: {
     '',
     '### ۲. متریال‌ها، داده‌ها و خروجی‌های نتایج',
     materialsList,
-    '',
+    assetsSection,
     '## نقشه تولید بخش‌ها (تیکه‌تیکه در پوشه `chapters/`)',
     '- **`00-meta.md`:** تمام اطلاعات شناسنامه‌ای (عنوان فارسی و انگلیسی، نویسنده، دانشگاه، دانشکده، مقطع، استاد راهنما و مشاور، سال) را از روی فایل پروپوزال استخراج و جایگزین کن؛ صفحات مقدماتی (`:::declaration`، `:::copyright`، `:::abstract`، `:::abbreviations`) را تکمیل کن.',
     '- **`chapters/01-introduction.md` (`# فصل اول: کلیات و بیان مسئله`):** تماماً از روی پروپوزال بسط داده شود.',
     '- **`chapters/02-literature-review.md` (`# فصل دوم: مرور متون و پیشینه پژوهش`):** تماماً از روی پروپوزال و با پژوهش عمیق (Deep Research) بسط داده شود.',
     '- **`chapters/03-methodology.md` (`# فصل سوم: مواد و روش‌ها`):** چارچوب اصلی از روی پروپوزال بسط داده شود و جزئیات اجرایی/آنالیزهای واقعی از روی فایل‌های `sources/materials/` تکمیل گردد.',
-    '- **`chapters/04-results.md` (`# فصل چهارم: یافته‌ها`):** به‌طور کامل بر اساس متریال‌ها، داده‌ها، جداول و نمودارهای `sources/materials/` نگارش شود.',
+    '- **`chapters/04-results.md` (`# فصل چهارم: یافته‌ها`):** به‌طور کامل بر اساس متریال‌ها، داده‌ها، جداول و نمودارهای `sources/materials/` و `assets/` نگارش شود.',
     '- **`chapters/05-discussion-conclusion.md` (`# فصل پنجم: بحث و نتیجه‌گیری`):** به‌طور کامل بر اساس مقایسه یافته‌های فصل ۴ با مقالات و پیشینه پژوهش نگارش شود.',
     '- **`chapters/99-english-back.md`:** در صورت وجود مشخصات انگلیسی در پروپوزال، `:::english-declaration` و `:::english-abstract` را اضافه کن.',
     '',
@@ -544,7 +609,7 @@ export function buildResearchTaskMd(opts: {
     '- **یکپارچگی منابع (بسیار مهم):** تمام کلیدهای استناد در تمام فصول (`[@authorYear]`) باید به یک منبع واحد و یکپارچه در فایل **`references.json`** (آرایه JSON با فیلدهای `key, type, author, title, journal, year, volume, pages, doi`) متصل باشند تا شماره‌گذاری Vancouver در کل پایان‌نامه بدون تکرار و تعارض تولید شود. در تمام فصول از تکرار یک منبع با دو کلید متفاوت خودداری کن.',
     '- داخل فایل‌های `chapters/` هیچ YAML Frontmatter نگذار و اول زیرتیترها (`##`، `###`، `####`) شماره دستی ننویس.',
     '- جداول: یک خط قبل از جدول `جدول: عنوان جدول {#tbl:id}` (برای جدول انگلیسی/عریض `{#tbl:id ltr compact}`) و ارجاع در متن `[@tbl:id]`.',
-    '- شکل‌ها و نمودارها: فایل‌های تصویری را در `assets/` بگذار و با `![عنوان شکل](assets/fig1.png)` یا `![نمودار: عنوان نمودار](assets/chart1.png)` ارجاع بده.',
+    '- شکل‌ها و نمودارها: از فایل‌های موجود در `assets/` با `![عنوان شکل](assets/fig1.png)` یا `![نمودار: عنوان نمودار](assets/chart1.png)` استفاده کن.',
     '- فرمول‌های مستقل: با `$$ ... $$` (LaTeX استاندارد).',
     '',
     '## گردش کار گیت و محدوده تغییرات',
