@@ -90,7 +90,8 @@ export const App: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
-  const workspaceDocs = useMemo(() => listWorkspaceDocuments(), []);
+  const isDev = import.meta.env.DEV;
+  const workspaceDocs = useMemo(() => (isDev ? listWorkspaceDocuments() : []), [isDev]);
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
 
@@ -163,7 +164,7 @@ export const App: React.FC = () => {
         bibtex: loaded.bibtex,
         images: loaded.images,
         fileCount: entry.fileCount,
-        sourceLabel: 'workspace',
+        sourceLabel: 'workspace محلی',
       });
     } catch (err) {
       console.error(err);
@@ -510,7 +511,7 @@ export const App: React.FC = () => {
             className="btn btn-sm"
             style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#1d4ed8', fontWeight: 600 }}
             onClick={() => setStudioModalOpen(true)}
-            title="ساخت پروژه کتاب/تحقیق، آپلود فصل‌ها و بارگذاری زنده خروجی ایجنت از گیت‌هاب"
+            title="ساخت پروژه کتاب/پایان‌نامه، آپلود فایل‌ها و بارگذاری زنده خروجی ایجنت از گیت‌هاب"
           >
             <FolderGit2 size={15} />
             <span>پروژه‌های گیت‌هاب</span>
@@ -552,7 +553,7 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          {workspaceDocs.length > 0 && (
+          {isDev && workspaceDocs.length > 0 && (
             <select
               className="project-select"
               value=""
@@ -560,32 +561,20 @@ export const App: React.FC = () => {
                 const target = workspaceDocs.find((d) => d.id === e.target.value);
                 if (target) handleLoadWorkspaceDoc(target);
               }}
-              aria-label="باز کردن از دایرکتوری workspace"
-              title="اسناد موجود در بیلد فعلی"
+              aria-label="باز کردن از دایرکتوری workspace محلی"
+              title="اسناد محلی داخل workspace/ (فقط در حالت توسعه)"
             >
               <option value="">
-                📂 workspace محلی ({workspaceDocs.length.toLocaleString('fa-IR')})
+                📂 محلی ({workspaceDocs.length.toLocaleString('fa-IR')})
               </option>
-              {workspaceDocs.map((doc) => {
-                const details: string[] = [];
-                if (doc.fileCount > 1) details.push(`${doc.fileCount} بخش`);
-                if (doc.imageCount > 0) details.push(`${doc.imageCount} تصویر`);
-                return (
-                  <option key={doc.id} value={doc.id}>
-                    {doc.label}
-                    {details.length > 0 ? ` (${details.join('، ')})` : ''}
-                  </option>
-                );
-              })}
+              {workspaceDocs.map((doc) => (
+                <option key={doc.id} value={doc.id}>
+                  {doc.label}
+                </option>
+              ))}
             </select>
           )}
 
-          <input
-            type="text"
-            value={project.name}
-            onChange={(e) => setProject((p) => ({ ...p, name: e.target.value }))}
-            aria-label="نام پروژه"
-          />
           {statusMsg && (
             <span style={{ fontSize: 12, color: '#64748b', fontWeight: 400 }}>{statusMsg}</span>
           )}

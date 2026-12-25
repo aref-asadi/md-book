@@ -1,15 +1,22 @@
-/* Studio Lite (v20) + GitHub Workspace Studio Modal (v21) */
+/* Studio Lite (v22): 2-column full-width editor + GitHub Workspace Studio Modal + mobile responsive */
 
-.workspace {
-  grid-template-columns: 356px 1fr;
+/* Higher specificity than .workspace in app.css so it always wins regardless of CSS bundle order */
+.studio-shell > .workspace {
+  display: grid;
+  grid-template-columns: 356px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.workspace.sidebar-collapsed {
-  grid-template-columns: 1fr;
+.studio-shell > .workspace.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.editor-pane {
+.studio-shell > .workspace > .editor-pane {
   border-inline-end: none;
+  min-width: 0;
+  width: 100%;
 }
 
 /* GitHub Workspace Studio Modal */
@@ -308,8 +315,8 @@
     flex-wrap: wrap;
   }
 
-  .workspace {
-    grid-template-columns: 1fr;
+  .studio-shell > .workspace {
+    grid-template-columns: minmax(0, 1fr);
     position: relative;
   }
 
