@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildBookChapterFileNames,
   buildBookMetaMd,
   buildBookTaskMd,
   buildResearchMetaMd,
@@ -14,7 +15,24 @@ import {
 } from '../githubWorkspace';
 
 describe('githubWorkspace service', () => {
-  it('groups GitHub tree paths into projects, lists all files (including binary PDFs/images for deletion), and filters text files for copy', () => {
+  it('builds clean -en.md source and matching output chapter file names without double numeric prefixes', () => {
+    expect(buildBookChapterFileNames(1, '01-single-chapter.md')).toEqual({
+      sourceFileName: '01-single-chapter-en.md',
+      targetMdFileName: '01-single-chapter.md',
+    });
+
+    expect(buildBookChapterFileNames(1, '01-single-chapter-en.md')).toEqual({
+      sourceFileName: '01-single-chapter-en.md',
+      targetMdFileName: '01-single-chapter.md',
+    });
+
+    expect(buildBookChapterFileNames(2, 'Intro Chapter.md')).toEqual({
+      sourceFileName: '02-intro-chapter-en.md',
+      targetMdFileName: '02-intro-chapter.md',
+    });
+  });
+
+  it('groups GitHub tree paths into projects, lists all files (including images for deletion), and filters text files for copy', () => {
     const paths = [
       'workspace/README.md',
       'workspace/alpha-book/TASK.md',
@@ -22,9 +40,8 @@ describe('githubWorkspace service', () => {
       'workspace/alpha-book/chapters/10-ch10.md',
       'workspace/alpha-book/chapters/02-ch02.md',
       'workspace/alpha-book/chapters/01-intro.md',
-      'workspace/alpha-book/sources/01-intro.md',
-      'workspace/alpha-book/sources/02-ch02.md',
-      'workspace/alpha-book/sources/raw-scan.pdf',
+      'workspace/alpha-book/sources/01-intro-en.md',
+      'workspace/alpha-book/sources/02-ch02-en.md',
       'workspace/alpha-book/assets/cover.jpg',
       'workspace/alpha-book/assets/fig1.png',
       'workspace/bio-thesis/00-meta.md',
@@ -41,7 +58,6 @@ describe('githubWorkspace service', () => {
     expect(book.taskPath).toBe('workspace/alpha-book/TASK.md');
 
     const allBookFiles = listAllProjectFiles(book);
-    expect(allBookFiles.some((f) => f.relPath === 'sources/raw-scan.pdf' && !f.isText)).toBe(true);
     expect(allBookFiles.some((f) => f.relPath === 'assets/cover.jpg' && f.category === 'asset')).toBe(true);
 
     const bookTextFiles = listProjectTextFiles(book);
@@ -51,17 +67,16 @@ describe('githubWorkspace service', () => {
       'chapters/01-intro.md',
       'chapters/02-ch02.md',
       'chapters/10-ch10.md',
-      'sources/01-intro.md',
-      'sources/02-ch02.md',
+      'sources/01-intro-en.md',
+      'sources/02-ch02-en.md',
     ]);
-    expect(bookTextFiles.some((f) => f.relPath.endsWith('.pdf'))).toBe(false);
 
     const thesis = projects.find((p) => p.slug === 'bio-thesis')!;
     expect(thesis.refPath).toBe('workspace/bio-thesis/references.json');
     expect(listProjectTextFiles(thesis).some((f) => f.category === 'ref')).toBe(true);
   });
 
-  it('builds Docling-ready Book & Proposal-driven Research TASK.md with live-sources rule and batch command', () => {
+  it('builds Markdown-only Book & Proposal-driven Research TASK.md with -en.md to .md mapping', () => {
     expect(DOCLING_BATCH_COMMAND).toContain('docling .');
     expect(DOCLING_BATCH_COMMAND).toContain('--output .');
     expect(slugifyProjectName('More Money Than God!')).toBe('more-money-than-god');
@@ -80,17 +95,17 @@ describe('githubWorkspace service', () => {
       chapters: [
         {
           index: 1,
-          label: 'مقدمه',
-          sourceFileName: '01-intro.md',
-          targetMdFileName: '01-intro.md',
+          label: 'single chapter',
+          sourceFileName: '01-single-chapter-en.md',
+          targetMdFileName: '01-single-chapter.md',
         },
       ],
       assetFileNames: ['fig1.png'],
       repoCfg: DEFAULT_GITHUB_CONFIG,
     });
-    expect(bookTask).toContain('Docling');
-    expect(bookTask).toContain('ملاک نهایی');
-    expect(bookTask).toContain('sources/01-intro.md');
+    expect(bookTask).toContain('sources/01-single-chapter-en.md');
+    expect(bookTask).toContain('chapters/01-single-chapter.md');
+    expect(bookTask).not.toMatch(/\.pdf/i);
     expect(bookTask).toContain('assets/fig1.png');
 
     const resMeta = buildResearchMetaMd({ slug: 'my-thesis' });
@@ -108,6 +123,7 @@ describe('githubWorkspace service', () => {
     expect(resTask).toContain('sources/materials/01-spss-output.md');
     expect(resTask).toContain('assets/chart1.png');
     expect(resTask).toContain('references.json');
+    expect(resTask).not.toMatch(/\.pdf/i);
 
     const prompt = buildShortAgentPrompt(DEFAULT_GITHUB_CONFIG, 'my-thesis');
     expect(prompt).toContain('contrarianist/md-book');
